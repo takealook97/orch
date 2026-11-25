@@ -134,9 +134,10 @@ func reviewContract(r *Run, name, role, key string, o reviewContractOptions) (st
 - Allowed evidence sources: the repository and this run directory, plus the mechanical evidence file when supplied. Do not search unrelated connectors.
 
 ## Permissions
-- Allowed: read-only inspection; report findings to the result file. Run verification only in a temporary copy with temporary HOME and ORCH_HOME.
+- Allowed: read-only inspection; report findings to the result file. Run verification within existing permissions and only in a temporary copy with temporary HOME and ORCH_HOME.
 - Keep toolchains, virtualenvs, package/module caches and build outputs in a temp dir ($TMPDIR) outside ~/.orch; store only small logs/excerpts under evidence/.
 - `+workerArtifactGuidance+`
+- `+workerResourceCleanupPolicy+`
 - Forbidden: deployment, external writes, git push, out-of-scope edits, delegation (no panes, subagents, or orch)
 
 ## Deliverables
@@ -151,6 +152,7 @@ func reviewContract(r *Run, name, role, key string, o reviewContractOptions) (st
 
 ## Result report
 Write the following format to %s. Fill all instructions with actual findings. Add the status line only after the file is complete.
+`+workerLocalContainerSuccessRule+` Do not write status: done in that case.
 
 `+"```markdown"+`
 # Result: %s
@@ -159,6 +161,9 @@ Write the following format to %s. Fill all instructions with actual findings. Ad
 %s
 ## Evidence
 - Record commands with exit codes and evidence locations.
+## Artifact cleanup
+- `+workerCleanupReport+`
+- `+workerLocalContainerReport+`
 ## Reusable facts
 - Record verified facts with source paths, or none.
 ## Uncertainty

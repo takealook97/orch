@@ -18,6 +18,24 @@ var requiredSections = []string{"## Goal", "## Inputs", "## Scope", "## Permissi
 
 const workerArtifactGuidance = "Keep toolchains, virtualenvs, package/module caches and build outputs in a task-specific temp dir ($TMPDIR) outside ~/.orch and the checkout; store only small logs/excerpts under evidence/. Before finishing, remove known disposable artifacts you created in the checkout and in your task-specific temp directory. Preserve foreign or shared paths and anything whose ownership is unknown. Never use git clean or rm -rf. Report generated artifacts you leave behind."
 
+const workerResourceCleanupPolicy = `Resource cleanup applies only within existing task permissions. Read-only roles gain no resource creation, cleanup, or write permissions.
+- Start resource-creating verification only if existing task permissions already authorize temporary resource creation and cleanup. Use fresh, unique run/task-scoped container names, image tags, Compose projects, builders, and cache paths. Never overwrite, reuse, or adopt preexisting user/shared identifiers to claim ownership.
+- Immediately after each creation, before the next action, record the exact resource ID or path, runtime endpoint/context, and run/task ownership in an authorized evidence manifest or, if manifest writes are prohibited, in existing captured command/output logs. Use run/task labels where supported.
+- Enable auto-remove for disposable test containers only where supported and only after inspecting the exact immutable image ID and effective runtime mount configuration on the verified endpoint/context and proving that auto-remove will delete no volumes, including implicit anonymous volumes created by image VOLUME declarations. Launch auto-remove containers using that exact inspected image ID. A mutable tag or a newly pulled different image invalidates the proof. If you cannot prove that auto-remove will delete no volumes or cannot launch using the inspected ID, leave auto-remove disabled and use manual exact-ID container removal with no volume-deletion options. Verify absence even when auto-remove is enabled.
+- Immediately before every deletion or stop, recheck the actual runtime endpoint/context and target ownership against creation evidence. Use explicit recorded builder identifiers and cache paths. Never select the current or default builder implicitly.
+- When task use ends and before reporting success, you must personally ensure every container you started on the local engine or local VM is gracefully stopped and removed by exact ID, without force or volume deletion. This includes containers started indirectly by tests, Compose, and dedicated builders. Use exact-ID stop and removal yourself unless an eligible auto-remove has already removed the container after graceful stop. The requirement applies even if a container was requested as a deliverable. It grants no cleanup rights on remote engines.
+- Verify actual absence of every such ID with a successful query that includes stopped containers on the same local engine or VM and endpoint/context. Runtime errors or an unreachable runtime leave absence unverified. Keep the query evidence.
+- Mandatory local container cleanup applies on success, failure, partial completion, or cancellation whenever execution permits. Other verified task-only disposable resources have best-effort cleanup within permissions. Preserve preexisting or shared services, resources of unknown ownership, and requested deliverable files and images.
+- Before each build, record the existing image IDs on the target runtime endpoint/context in the same evidence. Remove a verified task-built image by exact ID only if the pre-build record and build evidence prove that this task newly introduced that ID, no running or stopped container references it, it has no shared or other tags, and it is not a requested deliverable. Preserve preexisting, deduplicated, or unknown image IDs and retain tags whose removal could delete one of those images. Tag removal may also delete the underlying image.
+- Remove only owned dedicated builders and caches. Preserve shared default builders and caches, durable volumes, and bind data. Never delete volumes, run global Docker or Podman container/image/builder/system prune, or use force-deletion flags.
+- Timeouts may send immediate SIGKILL. External runtime containers can survive CLI exit. Timeout or forced termination can prevent cleanup and reporting. Treat such execution as failed or interrupted and unevidenced cleanup as unverified. Never claim successful completion for such execution.`
+
+const workerCleanupReport = "Report removed, retained, failed, and unverified artifacts with exact IDs or paths and runtime endpoint/context where applicable. If none were created, report none. If interrupted or unable to verify cleanup, report unverified for affected resources. Never claim none or successful removal without evidence."
+
+const workerLocalContainerReport = "Report Local containers as one of none, removed-verified, blocked, or unverified. Use none only when no local containers were started, removed-verified only when all are confirmed absent, blocked for known remaining containers, and unverified when absence cannot be established. For blocked or unverified cleanup include the exact IDs, endpoint/context, and reason, using recorded IDs where available."
+
+const workerLocalContainerSuccessRule = "If any worker-started local container remains or its absence is unverified, report blocked or partial and withhold success."
+
 func validateContract(body string) error {
 	var missing []string
 	for _, s := range requiredSections {
@@ -63,6 +81,7 @@ func contractTemplate(r *Run, name, role, key string) string {
 ## Permissions
 - Allowed: <test runs, local file writes ...>
 - `+workerArtifactGuidance+`
+- `+workerResourceCleanupPolicy+`
 - Forbidden: deployment, external writes, git push, out-of-scope edits, delegation (no panes, subagents, or orch)
 
 ## Deliverables
@@ -77,6 +96,7 @@ func contractTemplate(r *Run, name, role, key string) string {
 
 ## Result report
 Write the following format to %[6]s. Add the status line only after the file is complete.
+`+workerLocalContainerSuccessRule+` Do not write status: done in that case.
 
 `+"```markdown"+`
 # Result: %[1]s
@@ -87,6 +107,9 @@ Write the following format to %[6]s. Add the status line only after the file is 
 - <path and description>
 ## Evidence
 - command: `+"`<cmd>`"+` → exit <code>, output excerpt or evidence/ path
+## Artifact cleanup
+- `+workerCleanupReport+`
+- `+workerLocalContainerReport+`
 ## Reusable facts
 - <fact> — <source path or command>
 ## Uncertainty

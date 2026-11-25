@@ -287,12 +287,20 @@ func taskArgs(m Model, kind, cwd, answer, prompt string) ([]string, error) {
 func taskPrompt(t *Task, requirement string) string {
 	p := "You are an orch worker on a one-off task. There is no contract file. Do not delegate. ORCH_ROLE=worker.\n"
 	p += workerArtifactGuidance + "\n"
+	p += workerResourceCleanupPolicy + "\n"
+	p += fmt.Sprintf("Run identity: %s. Task identity: %s.\n", t.Run, t.ID)
+	p += fmt.Sprintf("Run evidence directory (reference only, grants no write permission): %s.\n", filepath.Join(runDir(t.Run), "evidence"))
+	p += "Include a compact Artifact cleanup: line in the final message. " + workerCleanupReport + " Include this outcome on the same line. " + workerLocalContainerReport + "\n"
+	p += workerLocalContainerSuccessRule + "\n"
+	if t.Kind == "ask" {
+		p += "This is a read-only task.\n"
+	}
 	if t.Kind == "do" {
 		p += fmt.Sprintf("Edit only files matching these owned globs: %s. Do not edit other files.\n", strings.Join(t.Own, ", "))
 		if t.TestCmd != "" {
 			p += fmt.Sprintf("Run %q until it passes.\n", t.TestCmd)
 		}
-		p += "End with a final message whose first line is SUMMARY: <one line>, followed by at most 10 lines.\n"
+		p += "End with a final message whose first line is SUMMARY: <one line>, followed by at most 10 lines. Count the Artifact cleanup line toward those 10 lines. If blocked or partial, state that in the SUMMARY line.\n"
 	}
 	return p + "\n" + requirement + worktreePrompt(&Worker{Worktree: t.Worktree, Branch: t.Branch, WorktreeBase: t.WorktreeBase})
 }
