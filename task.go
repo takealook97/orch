@@ -261,7 +261,16 @@ func saveTask(t *Task) error {
 	return withRun(t.Run, func(r *Run) error {
 		for i, x := range r.Tasks {
 			if x.ID == t.ID {
-				r.Tasks[i] = t
+				// A sweep may have updated task.json while we waited for the run lock.
+				current, err := readTask(t.Run, t.ID)
+				if err != nil {
+					return err
+				}
+				if current.ID != t.ID || current.Run != t.Run || current.Dir != t.Dir {
+					return fmt.Errorf("inconsistent task.json for %s in run %s", t.ID, t.Run)
+				}
+				r.Tasks[i] = current
+				*t = *current
 				return nil
 			}
 		}
@@ -277,6 +286,7 @@ func taskArgs(m Model, kind, cwd, answer, prompt string) ([]string, error) {
 }
 func taskPrompt(t *Task, requirement string) string {
 	p := "You are an orch worker on a one-off task. There is no contract file. Do not delegate. ORCH_ROLE=worker.\n"
+	p += workerArtifactGuidance + "\n"
 	if t.Kind == "do" {
 		p += fmt.Sprintf("Edit only files matching these owned globs: %s. Do not edit other files.\n", strings.Join(t.Own, ", "))
 		if t.TestCmd != "" {

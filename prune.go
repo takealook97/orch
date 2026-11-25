@@ -273,7 +273,7 @@ func runHoldsWorktree(r *Run) bool {
 			return true
 		}
 		if *e.Branch != "" {
-			if _, err := gitOutput(*e.Base, "show-ref", "--verify", "refs/heads/"+*e.Branch); err == nil {
+			if exists, err := recordedBranchExists(*e.Base, "refs/heads/"+*e.Branch); err != nil || exists {
 				return true
 			}
 		}
@@ -335,6 +335,117 @@ func diskLock(path string, nonblock bool) (*os.File, error) {
 	return f, nil
 }
 func unlockDisk(f *os.File) { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }
+
+func sweepDiskWorktrees(home string) []string {
+	// Use the same writer lock as spawn, do and merge. Retention can still
+	// proceed if an integration or worker admission currently holds it.
+	lock, err := diskLock(filepath.Join(home, "locks", "head-writers.lock"), true)
+	if err != nil {
+		return []string{fmt.Sprintf("worktree sweep deferred: %v", err)}
+	}
+	defer unlockDisk(lock)
+
+	runs, err := cleanupWriterRuns()
+	if err != nil {
+		return []string{fmt.Sprintf("worktree sweep deferred: %v", err)}
+	}
+	checkWriter := cleanupWriterCheck(runs, false)
+	var report []string
+	for _, r := range runs {
+		if r.Status != "closed" || r.EndRequested {
+			continue
+		}
+		for _, e := range worktreeEntries(r) {
+			if *e.Auto {
+				report = append(report, sweepDiskRunWorktrees(home, r.ID, checkWriter)...)
+				break
+			}
+		}
+	}
+	return report
+}
+
+func sweepDiskRunWorktrees(home, id string, checkWriter func(string) error) []string {
+	dir, err := prunePath(home, runDir(id))
+	if err != nil || filepath.Dir(dir) != filepath.Join(home, "runs") {
+		return []string{fmt.Sprintf("%s: worktree sweep deferred: invalid run directory", id)}
+	}
+	info, err := os.Lstat(dir)
+	if err != nil || !info.IsDir() {
+		return []string{fmt.Sprintf("%s: worktree sweep deferred: unsafe run directory", id)}
+	}
+	info, err = os.Lstat(filepath.Join(dir, "run.json"))
+	if err != nil || !info.Mode().IsRegular() {
+		return []string{fmt.Sprintf("%s: worktree sweep deferred: invalid run.json", id)}
+	}
+	lock, err := diskLock(filepath.Join(dir, ".lock"), true)
+	if err != nil {
+		return []string{fmt.Sprintf("%s: worktree sweep deferred: %v", id, err)}
+	}
+	defer unlockDisk(lock)
+
+	r, err := loadRun(id)
+	if err != nil || r.ID != id {
+		return []string{fmt.Sprintf("%s: worktree sweep deferred: run metadata unavailable", id)}
+	}
+	if r.Status != "closed" || r.EndRequested {
+		return nil
+	}
+	for _, e := range worktreeEntries(r) {
+		if *e.Auto && e.Task != nil {
+			if err := refreshDiskWorktreeTask(home, id, e.Task); err != nil {
+				return []string{fmt.Sprintf("%s: worktree sweep deferred for %s: %v", id, e.Task.ID, err)}
+			}
+		}
+	}
+	changed := false
+	report, _ := cleanupWorktreeEntries(r, true, checkWriter, func(e worktreeEntry, originalTask *Task) error {
+		if e.Task != nil {
+			if err := patchTaskWorktree(id, originalTask, *e.Dir, *e.Merged); err != nil {
+				return err
+			}
+			*e.Task = *originalTask
+		}
+		changed = true
+		r.event("worktree %s merged=%t path=%s", e.Name, *e.Merged, *e.Dir)
+		return nil
+	})
+	if changed {
+		if err := saveRun(r); err != nil {
+			report = append(report, fmt.Sprintf("%s: worktree sweep could not save run metadata: %v", id, err))
+		}
+	}
+	return report
+}
+
+func refreshDiskWorktreeTask(home, id string, task *Task) error {
+	dir := taskPath(id, task.ID)
+	path, err := prunePath(home, filepath.Join(dir, "task.json"))
+	if err != nil || task.Dir != dir {
+		return fmt.Errorf("unsafe metadata path: %q", dir)
+	}
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("invalid or missing task.json: %q", path)
+	}
+	current, err := readTask(id, task.ID)
+	if err != nil || current.ID != task.ID || current.Run != id || current.Branch != task.Branch ||
+		current.WorktreeBase != task.WorktreeBase || !current.WorktreeAuto {
+		return fmt.Errorf("inconsistent task.json: %q", path)
+	}
+	if current.Worktree != task.Worktree {
+		// A prior sweep may have saved task.json before saving run.json.
+		// Retry only when the old path is gone and the task had cleared it.
+		_, err := os.Lstat(task.Worktree)
+		if current.Worktree != "" || !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("inconsistent worktree in task.json: %q", path)
+		}
+		current.Worktree = task.Worktree
+	}
+	*task = *current
+	task.Dir = dir
+	return nil
+}
 
 func compactRuns(home string, now time.Time, keep time.Duration) ([]string, int64) {
 	runs, err := allRuns()
@@ -527,6 +638,7 @@ func pruneDisk(now time.Time) ([]string, int64) {
 		return err == nil && info.IsDir()
 	}
 	if safeDir("runs") {
+		report = append(report, sweepDiskWorktrees(home)...)
 		lines, n := compactRuns(home, now, keep)
 		report = append(report, lines...)
 		freed += n

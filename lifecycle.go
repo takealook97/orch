@@ -922,33 +922,30 @@ func staleRunActivity(r *Run, cutoff time.Time) (time.Time, bool) {
 	return last, last.Before(cutoff)
 }
 
-// forgetMissingWorktrees clears only absent paths, preserving Git branches.
-// The caller holds the run lock; task files must agree with run.json.
-func forgetMissingWorktrees(r *Run) (bool, error) {
+// forgetMissingWorktrees clears absent paths without touching Git. Normal
+// cleanup keeps owned paths so removeWorktree can verify their registrations.
+// The caller holds the run lock.
+func forgetMissingWorktrees(r *Run, preserveOwned bool) (bool, error) {
 	changed := false
-	clear := func(path *string, merged *bool) bool {
-		if *path == "" {
+	missing := func(path, branch string) bool {
+		if path == "" || preserveOwned && branch != "" {
 			return false
 		}
-		if _, err := os.Lstat(*path); !os.IsNotExist(err) {
-			return false
-		}
-		*path = ""
-		// An empty merged entry otherwise triggers retained-branch cleanup.
-		*merged = false
-		return true
+		_, err := os.Lstat(path)
+		return os.IsNotExist(err)
 	}
 	for _, w := range r.Workers {
-		if w != nil {
-			changed = clear(&w.Worktree, &w.Merged) || changed
+		if w != nil && missing(w.Worktree, w.Branch) {
+			w.Worktree, w.Merged = "", false
+			changed = true
 		}
 	}
 	for _, task := range r.Tasks {
-		if task != nil && clear(&task.Worktree, &task.Merged) {
-			changed = true
-			if err := writeTask(task); err != nil {
+		if task != nil && missing(task.Worktree, task.Branch) {
+			if err := patchTaskWorktree(r.ID, task, "", false); err != nil {
 				return changed, err
 			}
+			changed = true
 		}
 	}
 	return changed, nil
@@ -958,7 +955,7 @@ func forgetMissingWorktrees(r *Run) (bool, error) {
 func cleanupRecordedWorktrees(r *Run, gcMode bool) ([]string, error) {
 	unchanged := errors.New("worktree records unchanged")
 	err := withRun(r.ID, func(fresh *Run) error {
-		changed, err := forgetMissingWorktrees(fresh)
+		changed, err := forgetMissingWorktrees(fresh, true)
 		if err != nil {
 			return err
 		}
@@ -977,8 +974,8 @@ func cleanupRecordedWorktrees(r *Run, gcMode bool) ([]string, error) {
 	return cleanupRunWorktreesChecked(fresh, gcMode)
 }
 
-// closeStaleRun rechecks under the run lock and forgets absent worktree paths
-// without touching panes, existing worktrees, or Git branches.
+// closeStaleRun rechecks under the run lock and forgets absent unowned paths
+// without touching panes or Git. Owned paths remain available for later cleanup.
 func closeStaleRun(candidate *Run, now time.Time, keep time.Duration) ([]string, bool, error) {
 	if keep <= 0 {
 		return nil, false, nil
@@ -994,7 +991,7 @@ func closeStaleRun(candidate *Run, now time.Time, keep time.Duration) ([]string,
 		if !eligible {
 			return skipped
 		}
-		if _, err := forgetMissingWorktrees(r); err != nil {
+		if _, err := forgetMissingWorktrees(r, true); err != nil {
 			return err
 		}
 		r.Status = "closed"

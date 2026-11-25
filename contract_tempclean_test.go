@@ -5,9 +5,7 @@ import (
 	"testing"
 )
 
-const noTempCleanupRule = "Leave temporary directories in place; never run `rm -rf`, especially on paths built from command substitution — orch cannot answer an approval dialog."
-
-func assertNoTempCleanup(t *testing.T, body string) {
+func assertWorkerArtifactPermissions(t *testing.T, body string) {
 	t.Helper()
 	if err := validateContract(body); err != nil {
 		t.Fatal(err)
@@ -17,8 +15,19 @@ func assertNoTempCleanup(t *testing.T, body string) {
 		t.Fatal("missing permissions")
 	}
 	permissions, _, _ = strings.Cut(permissions, "\n## ")
-	if !strings.Contains(permissions, "- "+noTempCleanupRule) {
-		t.Fatal("permissions omit exact temporary cleanup rule")
+
+	for _, clause := range []string{
+		"remove known disposable artifacts you created in the checkout and in your task-specific temp directory",
+		"Preserve foreign or shared paths and anything whose ownership is unknown",
+		"Never use git clean or rm -rf",
+		"Report generated artifacts you leave behind",
+	} {
+		if !strings.Contains(permissions, clause) {
+			t.Errorf("permissions omit artifact cleanup guidance %q", clause)
+		}
+	}
+	if strings.Contains(permissions, "Leave temporary directories in place") {
+		t.Error("permissions still require keeping all temporary directories")
 	}
 }
 
@@ -26,7 +35,7 @@ func TestContractNoTempCleanupRoles(t *testing.T) {
 	for _, role := range roles {
 		t.Run(role, func(t *testing.T) {
 			r, _ := reviewFixture(t)
-			assertNoTempCleanup(t, contractTemplate(r, "worker", role, "codex-high-l"))
+			assertWorkerArtifactPermissions(t, contractTemplate(r, "worker", role, "codex-high-l"))
 		})
 	}
 }
@@ -39,7 +48,7 @@ func TestContractNoTempCleanupReviews(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			assertNoTempCleanup(t, body)
+			assertWorkerArtifactPermissions(t, body)
 		})
 	}
 }

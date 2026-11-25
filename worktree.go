@@ -439,7 +439,7 @@ func commitWorktree(dir, runID, name, summary string) (string, error) {
 
 // entries adapts worker and task state without separate lifecycle implementations.
 type worktreeEntry struct {
-	Name                      string
+	Name, Cwd                 string
 	Dir, Branch, Base, Commit *string
 	Auto, Committed, Merged   *bool
 	Task                      *Task
@@ -451,39 +451,418 @@ type worktreeEntry struct {
 func worktreeEntries(r *Run) []worktreeEntry {
 	var out []worktreeEntry
 	for _, w := range r.Workers {
-		if w.Branch != "" {
-			out = append(out, worktreeEntry{w.Name, &w.Worktree, &w.Branch, &w.WorktreeBase, &w.Commit, &w.WorktreeAuto, &w.Committed, &w.Merged, nil, w.Pane != "" && w.Status != "closed" && w.Status != "lost"})
+		if w != nil && w.Branch != "" {
+			out = append(out, worktreeEntry{w.Name, w.Cwd, &w.Worktree, &w.Branch, &w.WorktreeBase, &w.Commit, &w.WorktreeAuto, &w.Committed, &w.Merged, nil, (w.Pane != "" || w.Terminal != "") && w.Status != "closed" && w.Status != "lost"})
 		}
 	}
 	for _, t := range r.Tasks {
-		if t.Branch != "" {
-			out = append(out, worktreeEntry{t.ID, &t.Worktree, &t.Branch, &t.WorktreeBase, &t.Commit, &t.WorktreeAuto, &t.Committed, &t.Merged, t, func() bool { live, _ := taskWriterLive(r.ID, t); return live }()})
+		if t != nil && t.Branch != "" {
+			out = append(out, worktreeEntry{t.ID, t.Cwd, &t.Worktree, &t.Branch, &t.WorktreeBase, &t.Commit, &t.WorktreeAuto, &t.Committed, &t.Merged, t, func() bool { live, _ := taskWriterLive(r.ID, t); return live }()})
 		}
 	}
 	return out
 }
 
-func removeWorktree(e worktreeEntry, out io.Writer) error {
-	if *e.Dir != "" {
-		if len(liveWritersIn(*e.Dir, nil)) > 0 {
-			return fmt.Errorf("worktree remains: %s (branch %s, writer still live)", *e.Dir, *e.Branch)
+var (
+	errWorktreeRetained = errors.New("worktree retained")
+	errWorktreeWriter   = errors.New("writer live or unverified")
+)
+
+func verifyCheckoutRoot(dir string) error {
+	for _, key := range []string{"GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_GRAFT_FILE"} {
+		if _, set := os.LookupEnv(key); set {
+			return fmt.Errorf("%w: %s overrides Git checkout state", errWorktreeRetained, key)
 		}
-		if _, err := gitOutput(*e.Base, "worktree", "remove", *e.Dir); err == nil {
-			fmt.Fprintf(out, "removed: %s\n", *e.Dir)
-		} else {
-			_, statErr := os.Stat(*e.Dir)
-			registered, listErr := gitOutput(*e.Base, "worktree", "list", "--porcelain")
-			if !os.IsNotExist(statErr) || listErr != nil || strings.Contains(registered, "worktree "+*e.Dir+"\n") {
-				return err
+	}
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil || !filepath.IsAbs(dir) || dir != real {
+		return fmt.Errorf("%w: checkout path is missing, invalid or symlinked: %q", errWorktreeRetained, dir)
+	}
+	root, err := gitOutput(dir, "rev-parse", "--show-toplevel")
+	if err != nil || root != dir {
+		return fmt.Errorf("%w: path is not the Git checkout root: %q", errWorktreeRetained, dir)
+	}
+	return nil
+}
+
+func worktreeRegistration(base, dir string) (string, error) {
+	return findWorktreeRegistration(base, "worktree "+dir)
+}
+
+func findWorktreeRegistration(base, field string) (string, error) {
+	list, err := gitOutput(base, "worktree", "list", "--porcelain", "-z")
+	if err != nil {
+		return "", err
+	}
+	var found string
+	for _, entry := range strings.Split(list, "\x00\x00") {
+		if contains1(strings.Split(entry, "\x00"), field) {
+			if found != "" {
+				return "", fmt.Errorf("%w: ambiguous worktree registration for %q", errWorktreeRetained, field)
+			}
+			found = entry
+		}
+	}
+	return found, nil
+}
+
+func verifyWorktreeCheckout(e worktreeEntry, registration string) error {
+	dir, branch := *e.Dir, "refs/heads/"+*e.Branch
+	if dir == *e.Base || registration == "" {
+		return fmt.Errorf("%w: path is not a linked worktree of the source checkout", errWorktreeRetained)
+	}
+	if err := verifyCheckoutRoot(dir); err != nil {
+		return err
+	}
+	gitFile := filepath.Join(dir, ".git")
+	info, err := os.Lstat(gitFile)
+	if err != nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("%w: missing or replaced linked worktree .git file", errWorktreeRetained)
+	}
+	common, err := gitOutput(*e.Base, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	actualCommon, err := gitOutput(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || actualCommon != common {
+		return fmt.Errorf("%w: linked worktree belongs to a different repository", errWorktreeRetained)
+	}
+	gitDir, err := gitOutput(dir, "rev-parse", "--absolute-git-dir")
+	if err != nil {
+		return err
+	}
+	realGitDir, err := filepath.EvalSymlinks(gitDir)
+	if err != nil || realGitDir != gitDir || filepath.Dir(gitDir) != filepath.Join(common, "worktrees") {
+		return fmt.Errorf("%w: invalid or symlinked linked worktree Git directory", errWorktreeRetained)
+	}
+	link, err := os.ReadFile(filepath.Join(gitDir, "gitdir"))
+	if err != nil {
+		return fmt.Errorf("%w: cannot verify linked worktree registration: %v", errWorktreeRetained, err)
+	}
+	target := strings.TrimSuffix(string(link), "\n")
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(gitDir, target)
+	}
+	if target != gitFile {
+		return fmt.Errorf("%w: linked worktree registration points to another checkout", errWorktreeRetained)
+	}
+	actual, err := gitOutput(dir, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil || actual != branch || !contains1(strings.Split(registration, "\x00"), "branch "+branch) {
+		return fmt.Errorf("%w: branch mismatch (expected %q, found %q)", errWorktreeRetained, branch, actual)
+	}
+	return nil
+}
+
+func requireWorktreeAncestor(base, rev, sourceBranch string) error {
+	_, err := gitOutput(base, "--no-replace-objects", "merge-base", "--is-ancestor", rev, sourceBranch)
+	var exit *exec.ExitError
+	if errors.As(err, &exit) && exit.ExitCode() == 1 {
+		return fmt.Errorf("%w: HEAD is not merged into the source checkout", errWorktreeRetained)
+	}
+	return err
+}
+
+func verifyWorktreeContents(dir string) error {
+	// Status can hide tracked changes on these index entries.
+	index, err := gitOutput(dir, "ls-files", "-v", "-z")
+	if err != nil {
+		return err
+	}
+	for _, entry := range strings.Split(index, "\x00") {
+		if entry != "" && (entry[0] == 'S' || entry[0] >= 'a' && entry[0] <= 'z') {
+			return fmt.Errorf("%w: index flags can hide tracked changes", errWorktreeRetained)
+		}
+	}
+	status, err := gitOutput(dir, "-c", "core.fsmonitor=false", "-c", "core.untrackedCache=false",
+		"status", "--porcelain=v1", "-z", "--ignore-submodules=none", "--untracked-files=all", "--ignored=matching")
+	if err != nil {
+		return err
+	}
+	allowed := []string{"node_modules", ".next", ".nuxt", ".svelte-kit", ".turbo", ".cache", ".build", "build", "dist", "target", "__pycache__"}
+	for _, entry := range strings.Split(strings.TrimSuffix(status, "\x00"), "\x00") {
+		if entry == "" {
+			continue
+		}
+		if !strings.HasPrefix(entry, "!! ") {
+			return fmt.Errorf("%w: tracked or untracked changes", errWorktreeRetained)
+		}
+		path := strings.TrimPrefix(entry, "!! ")
+		name, directory := strings.CutSuffix(path, "/")
+		if directory && contains1(allowed, name) {
+			root := filepath.Join(dir, name)
+			info, err := os.Lstat(root)
+			if err == nil && info.IsDir() {
+				err := filepath.WalkDir(root, func(path string, entry os.DirEntry, err error) error {
+					if err != nil {
+						return err
+					}
+					name := entry.Name()
+					if name == ".git" || name == ".env" || strings.HasPrefix(name, ".env.") {
+						rel, _ := filepath.Rel(dir, path)
+						return fmt.Errorf("protected content %q", rel)
+					}
+					return nil
+				})
+				if err != nil {
+					return fmt.Errorf("%w: cannot discard ignored directory %q: %v", errWorktreeRetained, name, err)
+				}
+				continue
 			}
 		}
-		*e.Dir = ""
+		return fmt.Errorf("%w: ignored content %q", errWorktreeRetained, path)
 	}
-	if _, err := gitOutput(*e.Base, "show-ref", "--verify", "refs/heads/"+*e.Branch); err == nil {
-		if _, err := gitOutput(*e.Base, "branch", "-d", *e.Branch); err != nil {
+	return nil
+}
+
+func recordedBranchExists(base, ref string) (bool, error) {
+	refs, err := gitOutput(base, "for-each-ref", "--format=%(refname)", ref)
+	return err == nil && contains1(strings.Split(refs, "\n"), ref), err
+}
+
+func removeWorktree(runID string, e worktreeEntry, out io.Writer, writerCheck func(string) error) error {
+	if e.Busy {
+		return errWorktreeWriter
+	}
+	if e.Task != nil && cleanupTaskWriterLive(runID, e.Task) {
+		return fmt.Errorf("%w (%s/%s)", errWorktreeWriter, runID, e.Task.ID)
+	}
+	base, dir, branch := *e.Base, *e.Dir, *e.Branch
+	if err := verifyCheckoutRoot(base); err != nil {
+		return err
+	}
+	if !worktreeRootAllowed(base) {
+		return fmt.Errorf("%w: source checkout is outside the allowed root", errWorktreeRetained)
+	}
+	ref := "refs/heads/" + branch
+	branchExists, err := recordedBranchExists(base, ref)
+	if err != nil {
+		return err
+	}
+	if dir == "" && !branchExists {
+		return nil
+	}
+	// A branch-only record has no checkout to corroborate ownership.
+	if dir == "" && !strings.HasPrefix(branch, "orch/") {
+		return fmt.Errorf("%w: cannot verify ownership of the recorded branch", errWorktreeRetained)
+	}
+	sourceBranch, err := gitOutput(base, "symbolic-ref", "--quiet", "HEAD")
+	if err != nil || !strings.HasPrefix(sourceBranch, "refs/heads/") {
+		return fmt.Errorf("%w: source HEAD is detached or its branch cannot be verified", errWorktreeRetained)
+	}
+	if branchExists {
+		if err := requireWorktreeAncestor(base, ref, sourceBranch); err != nil {
 			return err
 		}
 	}
+	var registration string
+	recovered := dir == ""
+	if recovered {
+		// Legacy records can lack a path.
+		registration, err = findWorktreeRegistration(base, "branch "+ref)
+		if registration != "" {
+			path, _, _ := strings.Cut(registration, "\x00")
+			dir = strings.TrimPrefix(path, "worktree ")
+			rel, relErr := filepath.Rel(dir, e.Cwd)
+			if relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+				return fmt.Errorf("%w: branch is registered outside the recorded checkout", errWorktreeRetained)
+			}
+		}
+	} else {
+		registration, err = worktreeRegistration(base, dir)
+	}
+	if err != nil {
+		return err
+	}
+	if err := writerCheck(dir); err != nil {
+		return err
+	}
+	if dir != "" {
+		_, statErr := os.Lstat(dir)
+		if errors.Is(statErr, os.ErrNotExist) {
+			if registration == "" && branchExists && !strings.HasPrefix(branch, "orch/") {
+				// An absent, unregistered legacy path needs only bookkeeping.
+				*e.Dir, *e.Merged = "", false
+				return nil
+			}
+			if err := verifyMissingWorktreePath(dir); err != nil {
+				return err
+			}
+			if registration != "" && !contains1(strings.Split(registration, "\x00"), "branch "+ref) {
+				return fmt.Errorf("%w: missing checkout registration has a branch mismatch", errWorktreeRetained)
+			}
+		} else {
+			if recovered {
+				return fmt.Errorf("%w: branch is still registered to a checkout at %q", errWorktreeRetained, dir)
+			}
+			if err := verifyWorktreeCheckout(e, registration); err != nil {
+				return err
+			}
+			head, err := gitOutput(dir, "rev-parse", "--verify", "HEAD")
+			if err != nil {
+				return err
+			}
+			if err := requireWorktreeAncestor(base, head, sourceBranch); err != nil {
+				return err
+			}
+			if err := verifyWorktreeContents(dir); err != nil {
+				return err
+			}
+		}
+		if registration != "" {
+			if _, err := gitOutput(base, "worktree", "remove", "--", dir); err != nil {
+				return err
+			}
+			fmt.Fprintf(out, "removed: %s\n", dir)
+		}
+		*e.Dir, *e.Merged = "", true
+	}
+	if branchExists {
+		if _, err := gitOutput(base, "branch", "-d", "--", branch); err != nil {
+			return err
+		}
+		*e.Merged = true
+	}
+	return nil
+}
+
+// Check the nearest existing parent too: a missing path can sit under a symlink.
+func verifyMissingWorktreePath(dir string) error {
+	if !filepath.IsAbs(dir) || filepath.Clean(dir) != dir {
+		return fmt.Errorf("%w: invalid checkout path %q", errWorktreeRetained, dir)
+	}
+	for parent := filepath.Dir(dir); ; parent = filepath.Dir(parent) {
+		if _, err := os.Lstat(parent); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		real, err := filepath.EvalSymlinks(parent)
+		if err != nil || real != parent {
+			return fmt.Errorf("%w: missing checkout has an invalid or symlinked parent %q", errWorktreeRetained, parent)
+		}
+		return nil
+	}
+}
+
+func cleanupWriterRuns() ([]*Run, error) {
+	entries, err := os.ReadDir(runsDir())
+	if err != nil {
+		return nil, err
+	}
+	var runs []*Run
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		id := entry.Name()
+		r, err := loadRun(id)
+		if err != nil || r.ID != id {
+			return nil, fmt.Errorf("cannot verify writer state for run %q", id)
+		}
+		runs = append(runs, r)
+	}
+	return runs, nil
+}
+
+// Disk GC has no pane access. A recorded pane with no confirmed close stays busy.
+func cleanupWriterCheck(runs []*Run, checkPanes bool) func(string) error {
+	liveness := &paneLiveness{seen: map[string]bool{}}
+	inside := func(dir, cwd string) bool {
+		if cwd == "" {
+			return false
+		}
+		rel, err := filepath.Rel(dir, cwd)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) || within(dir, cwd)
+	}
+	return func(dir string) error {
+		if dir == "" {
+			return nil
+		}
+		for _, r := range runs {
+			for _, w := range r.Workers {
+				if w == nil || w.Pane == "" && w.Terminal == "" || w.Status == "closed" || w.Status == "lost" ||
+					!inside(dir, w.Cwd) && !inside(dir, w.Worktree) {
+					continue
+				}
+				if !checkPanes || w.Pane == "" && runBackend(r) != "app" {
+					return fmt.Errorf("%w (%s/%s)", errWorktreeWriter, r.ID, w.Name)
+				}
+				if live, _ := liveness.paneWriterLive(r, w); live {
+					return fmt.Errorf("%w (%s/%s)", errWorktreeWriter, r.ID, w.Name)
+				}
+			}
+			for _, t := range r.Tasks {
+				if t != nil && (inside(dir, t.Cwd) || inside(dir, t.Worktree)) {
+					if cleanupTaskWriterLive(r.ID, t) {
+						return fmt.Errorf("%w (%s/%s)", errWorktreeWriter, r.ID, t.ID)
+					}
+				}
+			}
+		}
+		return nil
+	}
+}
+
+func cleanupTaskWriterLive(runID string, t *Task) bool {
+	current, err := readCleanupTask(runID, t)
+	// A terminal task may still have child processes. Its runner PID alone
+	// can belong to the finishing orch process or have been recycled.
+	return err != nil || current.Pgid > 0 && groupAlive(current.Pgid) ||
+		!finishedCleanupTask(current) && taskDead(current) == ""
+}
+
+func finishedCleanupTask(t *Task) bool {
+	return contains1([]string{"done", "failed", "timeout"}, t.Status)
+}
+
+func readCleanupTask(runID string, recorded *Task) (*Task, error) {
+	dir := taskPath(runID, recorded.ID)
+	home, err := resolvedOrchHome()
+	if err != nil {
+		return nil, err
+	}
+	path, err := prunePath(home, filepath.Join(dir, "task.json"))
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("invalid task.json: %q", path)
+	}
+	current, err := readTask(runID, recorded.ID)
+	if err != nil {
+		return nil, err
+	}
+	if current.ID != recorded.ID || current.Run != runID || current.Dir != dir ||
+		recorded.Run != runID || recorded.Dir != dir || current.Branch != recorded.Branch ||
+		current.WorktreeBase != recorded.WorktreeBase || current.WorktreeAuto != recorded.WorktreeAuto ||
+		current.Cwd != recorded.Cwd || current.Status == "" || current.Pid < 0 || current.Pgid < 0 {
+		return nil, fmt.Errorf("inconsistent task.json for %s/%s", runID, recorded.ID)
+	}
+	if current.Worktree != recorded.Worktree {
+		// A prior cleanup may have saved task.json before saving run.json.
+		_, err := os.Lstat(recorded.Worktree)
+		if current.Worktree != "" || recorded.Worktree == "" || !os.IsNotExist(err) {
+			return nil, fmt.Errorf("inconsistent task.json worktree for %s/%s", runID, recorded.ID)
+		}
+	}
+	return current, nil
+}
+
+// Preserve the live task record when persisting bookkeeping from a run snapshot.
+func patchTaskWorktree(runID string, recorded *Task, dir string, merged bool) error {
+	taskEdit.Lock()
+	defer taskEdit.Unlock()
+	current, err := readCleanupTask(runID, recorded)
+	if err != nil {
+		return err
+	}
+	current.Worktree, current.Merged = dir, merged
+	if err := writeTask(current); err != nil {
+		return err
+	}
+	*recorded = *current
 	return nil
 }
 
@@ -540,6 +919,12 @@ func mergeOne(base, branch string) (string, error) {
 }
 
 func mergeWorktrees(runID string, names []string, test string, keep, force bool, out, stderr io.Writer) error {
+	// Serialize integrations with spawn/do admission across Heads.
+	unlock, err := lockHead("writers")
+	if err != nil {
+		return err
+	}
+	defer unlock()
 	r, err := loadRun(runID)
 	if err != nil {
 		return err
@@ -547,12 +932,6 @@ func mergeWorktrees(runID string, names []string, test string, keep, force bool,
 	if err := ownRun(r); err != nil {
 		return err
 	}
-	// Serialize integrations with spawn/do admission across Heads.
-	unlock, err := lockHead("writers")
-	if err != nil {
-		return err
-	}
-	defer unlock()
 	wanted := map[string]bool{}
 	for _, name := range names {
 		wanted[name] = true
@@ -621,8 +1000,13 @@ func mergeWorktrees(runID string, names []string, test string, keep, force bool,
 		}
 	}
 	if !keep {
+		runs, err := cleanupWriterRuns()
+		if err != nil {
+			return err
+		}
+		checkWriter := cleanupWriterCheck(runs, true)
 		for _, e := range selected {
-			err := removeWorktree(e, out)
+			err := removeWorktree(runID, e, out, checkWriter)
 			if saveErr := updateWorktreeEntry(runID, e); saveErr != nil {
 				return saveErr
 			}
@@ -659,12 +1043,18 @@ func refuseLiveWriters(runID string, selected []worktreeEntry) error {
 func updateWorktreeEntry(runID string, source worktreeEntry) error {
 	return withRun(runID, func(r *Run) error {
 		for _, e := range worktreeEntries(r) {
-			if e.Name == source.Name {
-				*e.Dir, *e.Merged = *source.Dir, *source.Merged
-				r.event("worktree %s merged=%t path=%s", e.Name, *e.Merged, *e.Dir)
+			if e.Name == source.Name && (e.Task == nil) == (source.Task == nil) {
 				if e.Task != nil {
-					return writeTask(e.Task)
+					if *e.Branch != *source.Branch || *e.Base != *source.Base || *e.Auto != *source.Auto || e.Cwd != source.Cwd {
+						return fmt.Errorf("worktree entry %s changed ownership", source.Name)
+					}
+					if err := patchTaskWorktree(runID, e.Task, *source.Dir, *source.Merged); err != nil {
+						return err
+					}
+				} else {
+					*e.Dir, *e.Merged = *source.Dir, *source.Merged
 				}
+				r.event("worktree %s merged=%t path=%s", e.Name, *e.Merged, *e.Dir)
 				return nil
 			}
 		}
@@ -677,63 +1067,70 @@ func cleanupRunWorktrees(r *Run, gcMode bool) []string {
 	return notes
 }
 func cleanupRunWorktreesChecked(r *Run, gcMode bool) ([]string, error) {
-	var cleanupErr error
 	unlock, err := lockHead("writers")
 	if err != nil {
 		return []string{err.Error()}, err
 	}
 	defer unlock()
+	fresh, err := loadRun(r.ID)
+	if err != nil {
+		return []string{err.Error()}, err
+	}
+	var checkWriter func(string) error
+	check := func(dir string) error {
+		if checkWriter == nil {
+			runs, err := cleanupWriterRuns()
+			if err != nil {
+				return err
+			}
+			checkWriter = cleanupWriterCheck(runs, true)
+		}
+		return checkWriter(dir)
+	}
+	return cleanupWorktreeEntries(fresh, gcMode, check, func(e worktreeEntry, _ *Task) error {
+		return updateWorktreeEntry(r.ID, e)
+	})
+}
+
+func cleanupWorktreeEntries(r *Run, autoOnly bool, checkWriter func(string) error, persist func(worktreeEntry, *Task) error) ([]string, error) {
 	var report []string
+	var cleanupErr error
+	if autoOnly && r.Status != "closed" {
+		return nil, nil
+	}
 	for _, e := range worktreeEntries(r) {
-		if *e.Dir == "" && !*e.Merged {
+		dir, merged := *e.Dir, *e.Merged
+		if autoOnly && !*e.Auto {
 			continue
 		}
-		if *e.Dir == "" {
-			if _, err := gitOutput(*e.Base, "show-ref", "--verify", "refs/heads/"+*e.Branch); err != nil {
-				continue
-			}
+		var originalTask Task
+		if e.Task != nil {
+			originalTask = *e.Task
 		}
-		if e.Busy {
-			cleanupErr = errors.Join(cleanupErr, fmt.Errorf("worktree cleanup deferred: %s writer live or unverified; inspect runs/%s task.json and process/pane liveness, restore missing/corrupt task state from backup, then retry run end; do not remove the worktree until liveness is confirmed", *e.Dir, r.ID))
-			report = append(report, fmt.Sprintf("worktree remains: %s (branch %s, writer still live)", *e.Dir, *e.Branch))
-			continue
+		var out strings.Builder
+		err := removeWorktree(r.ID, e, &out, checkWriter)
+		if out.Len() > 0 {
+			report = append(report, strings.TrimSpace(out.String()))
 		}
-		cleanup := *e.Merged
-		if gcMode {
-			if !*e.Auto {
-				continue
-			}
-			_, err := gitOutput(*e.Base, "merge-base", "--is-ancestor", *e.Branch, "HEAD")
-			cleanup = err == nil
-		}
-		if cleanup {
-			_, statErr := os.Stat(*e.Dir)
-			if statErr != nil && !os.IsNotExist(statErr) {
-				cleanupErr = errors.Join(cleanupErr, statErr)
-				report = append(report, statErr.Error())
-				continue
-			}
-			if dirty, err := gitOutput(*e.Dir, "status", "--porcelain"); statErr == nil && (err != nil || dirty != "") {
-				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("worktree cleanup deferred: %s is dirty or unavailable", *e.Dir))
-				report = append(report, fmt.Sprintf("worktree remains: %s (branch %s, dirty or unavailable)", *e.Dir, *e.Branch))
-				continue
-			}
-			var b strings.Builder
-			if err := removeWorktree(e, &b); err != nil {
-				cleanupErr = errors.Join(cleanupErr, err)
-				report = append(report, err.Error())
+		if err != nil {
+			if *e.Dir == "" {
+				report = append(report, fmt.Sprintf("branch remains: %s (%v)", *e.Branch, err))
 			} else {
-				*e.Merged = true
-				if b.Len() > 0 {
-					report = append(report, strings.TrimSpace(b.String()))
-				}
+				report = append(report, fmt.Sprintf("worktree remains: %s (branch %s, %v)", dir, *e.Branch, err))
 			}
-			if err := updateWorktreeEntry(r.ID, e); err != nil {
+			switch {
+			case errors.Is(err, errWorktreeWriter):
+				cleanupErr = errors.Join(cleanupErr, fmt.Errorf("worktree cleanup deferred: %s; inspect runs/%s task.json and process/pane liveness, restore missing/corrupt task state from backup: %w", dir, r.ID, err))
+			case !errors.Is(err, errWorktreeRetained):
+				cleanupErr = errors.Join(cleanupErr, err)
+			}
+		}
+		if dir != *e.Dir || merged != *e.Merged {
+			if err := persist(e, &originalTask); err != nil {
+				*e.Dir, *e.Merged = dir, merged
 				cleanupErr = errors.Join(cleanupErr, err)
 				report = append(report, err.Error())
 			}
-		} else {
-			report = append(report, fmt.Sprintf("worktree remains: %s (branch %s, not merged). orch merge %s or git worktree remove", *e.Dir, *e.Branch, e.Name))
 		}
 	}
 	return report, cleanupErr

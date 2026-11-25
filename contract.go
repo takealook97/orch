@@ -16,6 +16,8 @@ import (
 
 var requiredSections = []string{"## Goal", "## Inputs", "## Scope", "## Permissions", "## Deliverables", "## Result report"}
 
+const workerArtifactGuidance = "Keep toolchains, virtualenvs, package/module caches and build outputs in a task-specific temp dir ($TMPDIR) outside ~/.orch and the checkout; store only small logs/excerpts under evidence/. Before finishing, remove known disposable artifacts you created in the checkout and in your task-specific temp directory. Preserve foreign or shared paths and anything whose ownership is unknown. Never use git clean or rm -rf. Report generated artifacts you leave behind."
+
 func validateContract(body string) error {
 	var missing []string
 	for _, s := range requiredSections {
@@ -60,8 +62,7 @@ func contractTemplate(r *Run, name, role, key string) string {
 
 ## Permissions
 - Allowed: <test runs, local file writes ...>
-- Keep toolchains, virtualenvs, package/module caches and build outputs in a temp dir ($TMPDIR) outside ~/.orch; store only small logs/excerpts under evidence/.
-- Leave temporary directories in place; never run `+"`rm -rf`"+`, especially on paths built from command substitution — orch cannot answer an approval dialog.
+- `+workerArtifactGuidance+`
 - Forbidden: deployment, external writes, git push, out-of-scope edits, delegation (no panes, subagents, or orch)
 
 ## Deliverables
