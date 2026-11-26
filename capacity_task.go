@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"sort"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -56,6 +57,99 @@ func latestSessionID(raw []byte) string {
 // jsonErrorCapacity reports whether an error-type JSON event carries a capacity marker.
 func jsonErrorCapacity(raw []byte) bool { return jsonErrorMarker(raw, capacityMarkers) }
 
+// taskProviderStop reads the final attempt in event order. Only structured error events
+// and plain (non-JSON) screen text can stop a task: agent messages and tool events that
+// quote a provider error or a denial are ignored, and a later successful completion
+// supersedes an older transient error.
+func taskProviderStop(raw []byte, note string, clean bool) providerStop {
+	var lastError []string
+	var plain []string
+	denied := false
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		var ev struct {
+			Type    string
+			IsError bool `json:"is_error"`
+			Error   json.RawMessage
+			Errors  json.RawMessage
+			Message json.RawMessage
+			Result  json.RawMessage
+		}
+		if json.Unmarshal(line, &ev) != nil {
+			plain = append(plain, string(line))
+			continue
+		}
+		switch ev.Type {
+		case "error", "turn.failed":
+			lastError = []string{string(ev.Message), string(ev.Error)}
+		case "result":
+			if ev.IsError {
+				lastError = []string{string(ev.Result), string(ev.Errors), string(ev.Error)}
+			} else {
+				lastError, denied = nil, false
+			}
+		case "turn.completed":
+			lastError, denied = nil, false
+		case "":
+			if len(ev.Error) > 0 {
+				lastError = []string{string(ev.Error)}
+			}
+		}
+		if capacityRecoveryDenied(lastError) {
+			denied = true
+		}
+	}
+	plainText := strings.Join(plain, "\n")
+	// A genuine denial anywhere in the attempt, structured or on screen, vetoes recovery.
+	if denied || strings.HasPrefix(note, "provider denied required actions") || capacityRecoveryDenied(tailLines(plainText)) {
+		return providerAvailable
+	}
+	if lastError != nil {
+		return capacityProviderStop(structuredProviderErrors(lastError))
+	}
+	if clean {
+		return providerAvailable
+	}
+	return capacityProviderStop(screenProviderErrors(plainText))
+}
+
+// structuredProviderErrors keeps the parts of an error event that a provider would emit:
+// error codes (type/code/status) and messages that start with a known vendor marker.
+// Free prose that only mentions a marker, such as a test failure, is dropped.
+func structuredProviderErrors(fields []string) []string {
+	var out []string
+	var visit func(any)
+	visit = func(v any) {
+		switch x := v.(type) {
+		case string:
+			var nested any
+			if strings.HasPrefix(strings.TrimSpace(x), "{") && json.Unmarshal([]byte(x), &nested) == nil {
+				visit(nested)
+				return
+			}
+			for _, line := range strings.Split(x, "\n") {
+				if anchoredProviderError(line) {
+					out = append(out, line)
+				}
+			}
+		case map[string]any:
+			for _, val := range x {
+				visit(val)
+			}
+		case []any:
+			for _, item := range x {
+				visit(item)
+			}
+		}
+	}
+	for _, f := range fields {
+		var v any
+		if json.Unmarshal([]byte(f), &v) == nil {
+			visit(v)
+		}
+	}
+	return out
+}
+
 // taskIncident is a recoverable task stop: the capacity or the cyber_policy marker, with
 // the task's retry counter for it.
 type taskIncident struct {
@@ -69,7 +163,7 @@ type taskIncident struct {
 
 var taskIncidents = []taskIncident{
 	{blockIncident.name, blockMarkers, blockMaxRetries, blockBackoff,
-		func(n int) string { return blockContinues[n%len(blockContinues)] },
+		func(int) string { return "" }, // terminal: never sent
 		func(t *Task) *int { return &t.BlockRetries }},
 	{capacityIncident.name, capacityMarkers, capacityMaxRetries, capacityBackoff,
 		func(int) string { return capacityContinue },
@@ -81,23 +175,48 @@ var taskIncidents = []taskIncident{
 // exit only an error event counts, otherwise the output tail does too.
 func taskStop(raw []byte, clean bool) (taskIncident, bool) {
 	s := string(raw)
-	if quotaText(s) {
+	// A structured denial is terminal: no same-session resume, even beside a capacity error.
+	if quotaText(s) || terminalSuccess(raw) || structuredDenied(raw) {
 		return taskIncident{}, false
 	}
+	// Capacity uses the same ordered reading as the provider-stop gate, so a retry never
+	// acts on an error that a later completion or a genuine denial already settled.
+	capacity := taskProviderStop(raw, "", clean) == providerCapacity
 	for _, inc := range taskIncidents {
-		if jsonErrorMarker(raw, inc.markers) {
-			return inc, true
+		if inc.name == capacityIncident.name {
+			if capacity {
+				return inc, true
+			}
+			continue
 		}
-	}
-	if clean {
-		return taskIncident{}, false
-	}
-	for _, inc := range taskIncidents {
-		if containsMarker(tailLines(s), inc.markers) {
+		if jsonErrorMarker(raw, inc.markers) || !clean && containsMarker(tailLines(s), inc.markers) {
 			return inc, true
 		}
 	}
 	return taskIncident{}, false
+}
+
+// terminalSuccess reports whether the last terminal event of the attempt is a completion.
+func terminalSuccess(raw []byte) bool {
+	ok := false
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		var ev struct {
+			Type    string
+			IsError bool `json:"is_error"`
+		}
+		if json.Unmarshal(line, &ev) != nil {
+			continue
+		}
+		switch ev.Type {
+		case "turn.completed":
+			ok = true
+		case "result":
+			ok = !ev.IsError
+		case "error", "turn.failed":
+			ok = false
+		}
+	}
+	return ok
 }
 
 func jsonErrorMarker(raw []byte, markers []string) bool {

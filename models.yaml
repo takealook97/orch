@@ -1,10 +1,13 @@
 version: 1
 models:
-  sol: gpt-6.2-sol
-  terra: gpt-6.1-terra
   luna: gpt-6-luna
-  opus: opus-5.5-medium
+  terra: gpt-6.1-terra
+  sol: gpt-6.2-sol
+  astra: gpt-6.2-astra
+  haiku: haiku-5.5-medium
   sonnet: sonnet-5.5-medium
+  opus: opus-5.5-medium
+  fable: fable-5.2-medium
   gemini-flash: gemini-3.8-flash-medium
 keys:
   - key: codex-low-h
@@ -39,14 +42,38 @@ keys:
     effort: "medium"
     cost: "medium+"
     use: "general implementation, debugging, integration, technical review"
-  - key: claude-high-m
+  - key: codex-top-h
+    kind: codex
+    family: openai
+    tier: Astra
+    model: astra
+    effort: "high"
+    cost: "highest"
+    use: "explicit selection for substantial ambiguity or deep technical reasoning"
+  - key: codex-top-m
+    kind: codex
+    family: openai
+    tier: Astra
+    model: astra
+    effort: "medium"
+    cost: "highest"
+    use: "explicit selection for bounded reasoning on a frontier model"
+  - key: claude-low-h
     kind: claude
     family: anthropic
-    tier: Opus
-    model: opus
+    tier: Haiku
+    model: haiku
+    effort: "high"
+    cost: "low"
+    use: "bounded read-only research, classification, and straightforward extraction"
+  - key: claude-low-m
+    kind: claude
+    family: anthropic
+    tier: Haiku
+    model: haiku
     effort: ""
-    cost: "highest"
-    use: "hard implementation and debugging, ambiguous design, deep review, adversarial verification"
+    cost: "low"
+    use: "medium-effort option for existing contracts"
   - key: claude-medium-m
     kind: claude
     family: anthropic
@@ -55,6 +82,38 @@ keys:
     effort: ""
     cost: "low+"
     use: "docs and writing, alternative implementation, code review, scenario QA"
+  - key: claude-high-l
+    kind: claude
+    family: anthropic
+    tier: Opus
+    model: opus
+    effort: "low"
+    cost: "high"
+    use: "mechanical implementation from complete specs, bulk repetitive edits"
+  - key: claude-high-m
+    kind: claude
+    family: anthropic
+    tier: Opus
+    model: opus
+    effort: ""
+    cost: "high"
+    use: "hard implementation and debugging, ambiguous design, deep review, adversarial verification"
+  - key: claude-top-h
+    kind: claude
+    family: anthropic
+    tier: Fable
+    model: fable
+    effort: "high"
+    cost: "highest"
+    use: "explicit selection for substantial ambiguity or deep reasoning"
+  - key: claude-top-m
+    kind: claude
+    family: anthropic
+    tier: Fable
+    model: fable
+    effort: ""
+    cost: "highest"
+    use: "explicit selection for bounded reasoning on a frontier model"
   - key: gemini-medium-m
     kind: agy
     family: google
@@ -66,11 +125,11 @@ keys:
 aliases:
   codex-medium-h: codex-low-h
 fallbacks:
-  explore: [codex-low-h, codex-medium-m, gemini-medium-m]
-  extract: [codex-low-h, codex-medium-m, codex-high-m, claude-medium-m]
-  web: [gemini-medium-m, claude-medium-m, claude-high-m]
+  explore: [codex-low-h, claude-low-h, codex-medium-m, gemini-medium-m]
+  extract: [codex-low-h, claude-low-h, codex-medium-m, claude-medium-m, codex-high-m]
+  web: [gemini-medium-m, claude-low-h, claude-medium-m, claude-high-m]
   synthesis: [claude-high-m, codex-high-m, claude-medium-m]
-  mech-impl: [codex-medium-m, codex-high-l, codex-high-m, claude-medium-m]
+  mech-impl: [claude-medium-m, codex-medium-m, claude-high-l, codex-high-l]
   impl: [codex-high-m, claude-high-m, claude-medium-m]
   hard-impl: [claude-high-m, codex-high-m, claude-medium-m]
   alt: [claude-medium-m, codex-high-m, claude-high-m]
@@ -78,8 +137,8 @@ fallbacks:
   analysis: [codex-high-m, claude-high-m, claude-medium-m]
   integrate: [codex-high-m, claude-high-m]
   image: [codex-high-m]
-  verify-mech: [codex-low-h, codex-high-m, claude-medium-m]
-  verify-critical: [claude-medium-m, claude-high-m, codex-high-l, codex-high-m]
+  verify-mech: [codex-low-h, claude-medium-m, codex-high-m]
+  verify-critical: [codex-high-l, claude-medium-m, codex-high-m, claude-high-m]
   verify-neutral: [gemini-medium-m, claude-medium-m, codex-high-m]
   verify-adversarial: [claude-high-m, codex-high-m, claude-medium-m]
 rules:

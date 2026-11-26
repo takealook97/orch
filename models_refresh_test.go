@@ -212,8 +212,11 @@ func TestRefreshPushesFromWorktreeAndSyncsCheckout(t *testing.T) {
 	if !slices.Equal(rec.calls, wantCalls) {
 		t.Fatalf("calls = %q", rec.calls)
 	}
-	if !strings.Contains(out.String(), "opus: skip") {
-		t.Fatalf("claude family should be skipped with a reason:\n%s", out.String())
+	for _, alias := range []string{"haiku", "sonnet", "opus", "fable"} {
+		want := alias + ": skip (" + embeddedManifest.Models[alias] + "): " + claudeSkipReason
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("expected %q in refresh output:\n%s", want, out.String())
+		}
 	}
 	assertNoRefreshLeftovers(t, repo)
 }

@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 )
 
@@ -82,6 +83,81 @@ func TestCLIAdapterGolden(t *testing.T) {
 		})
 	}
 }
+
+func TestCLIAdapterEffortVariantsDefaultArgv(t *testing.T) {
+	cleanModelEnv(t)
+	for _, tc := range []struct {
+		key  string
+		argv []string
+	}{
+		{"codex-top-m", []string{"--model", embeddedManifest.Models["astra"], "-c", `model_reasoning_effort="medium"`}},
+		{"claude-low-m", []string{"--model", "claude-haiku-5-5", "--effort", "medium"}},
+		{"claude-high-l", []string{"--model", "claude-opus-5-5", "--effort", "low"}},
+		{"claude-high-m", []string{"--model", "claude-opus-5-5", "--effort", "medium"}},
+		{"claude-top-m", []string{"--model", "claude-fable-5-2", "--effort", "medium"}},
+		{"codex-top-h", []string{"--model", embeddedManifest.Models["astra"], "-c", `model_reasoning_effort="high"`}},
+		{"claude-low-h", []string{"--model", "claude-haiku-5-5", "--effort", "high"}},
+		{"claude-top-h", []string{"--model", "claude-fable-5-2", "--effort", "high"}},
+	} {
+		t.Run(tc.key, func(t *testing.T) {
+			m, err := modelByKey(tc.key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var interactive, ask, do []string
+			if m.Kind == "codex" {
+				interactive = append([]string{codexBypassFlag, "--no-alt-screen", "--no-daemon"}, tc.argv...)
+				exec := append([]string{"exec"}, tc.argv...)
+				common := []string{"--skip-git-repo-check", "--json", "-C", "/repo", "-o", "/answer", "hello"}
+				ask = slices.Concat(exec, []string{"--sandbox", "read-only"}, common)
+				do = slices.Concat(exec, []string{codexBypassFlag}, common)
+			} else {
+				interactive = append([]string{claudeSkipPermissionsFlag}, tc.argv...)
+				print := append([]string{"-p"}, tc.argv...)
+				common := []string{"--strict-mcp-config", "--disable-slash-commands", "--output-format", "json", "hello"}
+				const tools = "Read,Grep,Glob,WebSearch,WebFetch"
+				ask = slices.Concat(print, []string{"--tools", tools, "--allowedTools", tools, "--permission-mode", "dontAsk"}, common)
+				do = slices.Concat(print, []string{"--permission-mode", "bypassPermissions"}, common)
+			}
+			if got, err := launchArgs(m, true); err != nil || !reflect.DeepEqual(got, interactive) {
+				t.Errorf("pane argv = %q, %v; want %q", got, err, interactive)
+			}
+			for _, route := range []struct {
+				mode string
+				want []string
+			}{{"ask", ask}, {"do", do}} {
+				got, err := taskArgs(m, route.mode, "/repo", "/answer", "hello")
+				if err != nil || !reflect.DeepEqual(got, route.want) {
+					t.Errorf("%s argv = %q, %v; want %q", route.mode, got, err, route.want)
+				}
+			}
+		})
+	}
+}
+
+func TestClaudeEffortVariantOverrides(t *testing.T) {
+	cleanModelEnv(t)
+	overlayFile(t, "models: {haiku: haiku-6.0-medium}\nkeys: [{key: claude-low-m, effort: low}]\n")
+	check := func(key string, want []string) {
+		t.Helper()
+		m, err := modelByKey(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got, err := modelArgs(m); err != nil || !slices.Equal(got, want) {
+			t.Errorf("%s argv = %q, %v; want %q", key, got, err, want)
+		}
+	}
+	check("claude-low-m", []string{"--model", "claude-haiku-6-0", "--effort", "medium"})
+	check("claude-low-h", []string{"--model", "claude-haiku-6-0", "--effort", "high"})
+	t.Setenv("CLAUDE_LOW_M", "haiku-5.5-low")
+	t.Setenv("CLAUDE_LOW_H", "claude-haiku-5-5")
+	check("claude-low-m", []string{"--model", "claude-haiku-5-5", "--effort", "low"})
+	check("claude-low-h", []string{"--model", "claude-haiku-5-5", "--effort", "high"})
+	t.Setenv("CLAUDE_LOW_H", "haiku-5.5-low")
+	check("claude-low-h", []string{"--model", "claude-haiku-5-5", "--effort", "low"})
+}
+
 func fmtBool(b bool) string {
 	if b {
 		return "/no-daemon"

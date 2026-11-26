@@ -168,7 +168,7 @@ orch spawn --model claude-medium-m --name crit-api --role verify-critical --revi
 orch run end                                                  # close every pane and confirm removal
 ```
 
-- full+: when a design stage ran, run a design challenge (different family from the Head; spawn with `--author-family head`) before any produce worker starts; default the lightest other-family key: Head Anthropic -> codex-high-l, Head OpenAI -> claude-medium-m; codex-high-m / claude-high-m only when the design is complex.
+- full+: when a design stage ran, run a design challenge (different family from the Head; spawn with `--author-family head`) before any produce worker starts. Default to `codex-high-l` for an Anthropic Head and `claude-medium-m` for an OpenAI Head. Use `codex-high-m` or `claude-high-m` for complex designs.
 - To spawn several workers at once, call spawn repeatedly, then wait on all of them together with `orch wait a b c`.
 - If there are multiple pieces with dependencies, **delegate as a DAG.** Write `dag.yaml` in the run directory, then `orch dag check` -> `orch dag run`. It spawns nodes whose inputs are ready, in order of longest critical path, closes finished panes, and skips downstream nodes whose dependencies aren't done (the mechanical lane is the gate). If interrupted, calling `orch dag run` again resumes it. Check status with `orch dag status`.
 
@@ -209,18 +209,19 @@ Each run has `knowledge.md` for verified reusable facts with sources. Workers ma
 
 ## 4. Model placement (by purpose, chosen per contract)
 
-`orch models` shows the catalog. Families: OpenAI (`codex-*`), Anthropic (`claude-high-m` `claude-medium-m`), Google (`gemini-medium-m`).
-The same table applies to `orch ask`/`orch do` (`--model`). Pick the **cheapest key** that satisfies the contract, but reach for `claude-high-m` right away if the difficulty is visible upfront. Don't stall by retrying with a weaker model.
+`orch models` shows the tier ladders and resolved CLI arguments. The families are OpenAI (`codex-*`), Anthropic (`claude-*`), and Google (`gemini-medium-m`).
+Use the same keys for `orch ask`, `orch do`, and `orch spawn`. Pick the cheapest qualified key. Use Luna, Haiku, Terra, and Sonnet freely when qualified. The cost gate starts at Sol and Opus. Choose them upfront for clearly harder work. The contract determines which provider fits and the expected duration determines the channel.
 
 | Purpose | Primary | Conditional alternative | `--purpose` |
 |---|---|---|---|
+| Bounded text or web lookup and straightforward extraction on the Claude path | `claude-low-h` | evidence needs interpretation → `claude-medium-m` | explore, extract, web |
 | Broad file/symbol search, bulk classification, translation | `codex-low-h` | ambiguous classification criteria -> `claude-medium-m` | explore |
 | Evidence extraction, log/test-failure analysis, data extraction | `codex-low-h` | tangled root-cause candidates or schema interpretation -> `codex-high-m` | extract |
 | Web, long documents, PDFs, reading images/screenshots | `gemini-medium-m` | deep technical interpretation -> `claude-high-m`; visual detail -> `claude-medium-m` | web |
 | Condensing large or conflicting evidence for the Head, root-cause hypotheses | `claude-high-m` | -- | synthesis |
 | Drafting interfaces/schemas | `codex-high-m` | wide blast radius -> `claude-high-m` | impl |
-| Scoped known fixes (including tiny one-file edits), constrained writing and mechanical extraction | `codex-medium-m` | larger file-level plan -> `codex-high-l`; ambiguous cause -> `codex-high-m` | mech-impl |
-| Planned implementation: the contract fixes files, functions, and the acceptance test (features, bug fixes with a known cause, test code, mechanical edits) | `codex-high-l` | very narrow known fix -> `codex-medium-m` | mech-impl |
+| Scoped known fixes (including tiny one-file edits), constrained writing and mechanical extraction | `codex-medium-m` | Sonnet if qualified → `claude-medium-m` | mech-impl |
+| Planned implementation: the contract specifies expected behavior, affected interfaces or files, and the acceptance check (features, bug fixes with a known cause, test code, mechanical edits) | `claude-high-l` (alternate `codex-high-l`) | qualified Terra or Sonnet for narrow fixes | mech-impl |
 | Implementation where the worker still has to choose the approach or find the cause | `codex-high-m` | -- | impl |
 | Hard implementation/debugging (concurrency, performance, security, complex state, flaky repro) | `claude-high-m` | reliable repro, localized cause -> `codex-high-m` | hard-impl |
 | Alternative implementation/design (for comparison) | `claude-medium-m` | primary is Anthropic -> `codex-high-m` | alt |
@@ -228,23 +229,36 @@ The same table applies to `orch ask`/`orch do` (`--model`). Pick the **cheapest 
 | Short summaries, changelogs | `codex-medium-m` | -- | extract |
 | Data analysis | `codex-high-m` | ambiguous interpretation or causal judgment -> `claude-high-m` | analysis |
 | Merge/integration mechanics | `codex-medium-m` for clean Git mechanics; `codex-high-l` for textual conflicts | semantic conflicts -> `claude-high-m` | integrate |
+| Frontier reasoning | `codex-top-m` or `claude-top-m` for bounded reasoning | `codex-top-h` or `claude-top-h` for substantial ambiguity or deep reasoning | explicit selection |
 | Image generation | `codex-high-m` (Codex image_generation) | -- | image |
 
 Design is the Head's job: the Head writes decisions.md and the plans in each contract. A worker may condense evidence for it, never decide it.
 
 Model defaults and overrides: [canonical generated catalog](../../README.md#model-catalog).
 
-Use Luna for broad cheap lookup and extraction, Terra for constrained writing and scoped code fixes, and Sol for larger planned implementation and general debugging. Screen work is a candidate Terra role, not benchmark-proven superiority. Creative writing and deep document work keep the Sonnet/Opus defaults; Gemini remains the independent neutral-review default. For implementation, put the plan into the contract: `mech-impl` defaults to Terra for scoped fixes, then escalates through Sol low, Sol medium, and Sonnet. Larger complete plans explicitly start at `codex-high-l`. `claude-high-m` effort: medium or low only, never high. No model has a fixed role, but `gemini-medium-m` can never be the sole verifier.
+Capability tiers increase as Luna → Terra → Sol → Astra and Haiku → Sonnet → Opus → Fable. Effort is a separate setting. Use Terra or Sonnet for implementation that fits their capabilities. Prefer Opus low (`claude-high-l`), with Sol low (`codex-high-l`) as the alternate, when the plan specifies expected behavior, affected interfaces or files, and the acceptance check. This preference holds whatever the Head vendor; the worker's actual author family picks the critical reviewer: Claude-authored work gets Sol low (`codex-high-l`), or Sol medium (`codex-high-m`) for a named deeper review, and Codex-authored work gets an independent Claude reviewer. Use qualified Terra or Sonnet for narrow fixes. Return plan gaps to the Head and select higher effort only for a named unresolved reasoning need. Diagnose a first ordinary test failure at the selected effort. Select Astra or Fable explicitly when the contract warrants a frontier model. Use medium (`codex-top-m` or `claude-top-m`) for bounded reasoning and high (`codex-top-h` or `claude-top-h`) for substantial ambiguity or deep reasoning. Prefer Haiku high for new read-oriented work. Relative cost labels are planning guidance. Capacity recovery uses the selected CLI route and account pool.
 
-**Fallback chains**: explore: `codex-low-h` -> `codex-medium-m` -> `gemini-medium-m`; extract: `codex-low-h` -> `codex-medium-m` -> `codex-high-m` -> `claude-medium-m`; mech-impl: `codex-medium-m` -> `codex-high-l` -> `codex-high-m` -> `claude-medium-m`. Terra never falls back to Luna; legacy aliases count as the same attempted key.
+Use these purpose chains for recovery.
 
-**Transient model capacity**: a stopped Codex or Claude worker retries in the same session after 20, 40, 80, 160, then 300 seconds (8 retries by default; `ORCH_CAPACITY_RETRIES` overrides the cap). Both `orch wait` and the detached reaper resume pane workers, with a shared reservation preventing duplicate sends. `orch ask` / `orch do` resume the reported session within the original task timeout and keep the same output log and answer file. Usage quota handling takes priority; capacity falls back only after retries run out, or immediately when session resume is unavailable (agy or a one-off task without a session id). The reaper never starts fallback workers.
+| Purpose | Chain |
+|---|---|
+| explore | Luna → Haiku → Terra → Gemini |
+| extract | Luna → Haiku → Terra → Sonnet → Sol medium |
+| web | Gemini → Haiku → Sonnet → Opus |
+| mech-impl | Sonnet → Terra → Opus low → Sol low |
+| verify-mech | Luna → Sonnet → Sol medium |
 
-**Codex content blocks**: "This content can't be shown" (Codex `cyber_policy`) is a false-positive policy stop that ends the turn. orch resumes it in the same session with a rephrased continuation after 15, 30, 60, then 120 seconds (4 retries by default; `ORCH_BLOCK_RETRIES`). After that, `orch wait --fallback` and `orch fallback` move the work to a non-Codex key, and the worker status reads `content-blocked`. orch also reads the worker's Codex rollout (`<CODEX_HOME>/sessions/…/rollout-*.jsonl`, found by a user prompt of its own that starts with the worker's prompt marker and names its contract path): a last turn that ended in a cyber_policy or capacity `task_complete` error counts as the incident even while Herdr still reports the agent as working. An approval dialog or a quota screen still comes first.
+On confirmed capacity exhaustion, Sol low and Opus low can replace each other when eligible. Terra skips Luna. Legacy aliases count as the same attempted key. Haiku is confined to read-oriented fallback chains. Astra and Fable require explicit selection. If account or session recovery cannot restore a frontier worker, it reports blocked and a replacement key requires explicit authorization.
+
+**Transient model capacity**. A stopped Codex or Claude worker retries in the same session after 20, 40, 80, 160, then 300 seconds (8 retries by default, configurable with `ORCH_CAPACITY_RETRIES`). Both `orch wait` and the detached reaper resume pane workers, with a shared reservation preventing duplicate sends. Direct `orch ask` and `orch do` keep their explicitly selected key and resume within the original task timeout when a session ID is available. The reaper only resumes existing sessions.
+
+**Codex content blocks**: "This content can't be shown" (Codex `cyber_policy`) is a provider safety stop. orch treats it as terminal: no resume, no rephrased continuation, no automatic or manual `orch fallback`, and the worker or task status reads `content-blocked`. The Head or user decides what happens next. orch also reads the worker's Codex rollout (`<CODEX_HOME>/sessions/…/rollout-*.jsonl`, found by a user prompt of its own that starts with the worker's prompt marker and names its contract path): a last turn that ended in a cyber_policy or capacity `task_complete` error counts as the incident even while Herdr still reports the agent as working. Only genuine capacity stops keep their recovery path. An approval dialog or a quota screen still comes first.
 
 **Stalled workers reach the Head**: the reaper nudges a prompted worker that stopped without a result (twice by default; `ORCH_IDLE_NUDGES`). It raises an alert when a worker sits at an approval dialog, hits quota, runs out of retries, ignores a nudge, or loses its pane. An idle Head is woken with an `[orch alert]` prompt (`ORCH_HEAD_WAKE=0` disables); a busy Head sees the alert in its next hook context. On an alert, inspect with `orch status` and `orch read <worker>`, then answer, fall back, or close; never leave the worker stopped.
 
-**Fallback**: if `orch wait` detects capacity exhaustion in the output, CR workers leave account rotation to CR and advance to the next key on the same CR route for supported providers. Native workers first try a different account with the same key (when `ORCH_ACCOUNT_CMD` exists), then the next key in the `--purpose` chain, opening a new pane and appending prior partial results to the same contract. Verification lanes only use keys that still pass the family constraint. If the whole chain is blocked, leave that piece as blocked and continue with the rest. A quality failure is not a fallback but an **escalation** (`codex-high-m` -> `claude-high-m`, `codex-low-h` -> `codex-medium-m` -> `codex-high-m`). For `orch do`: if a task fails its test or scope check twice at one key, rerun it one key higher; if it fails at `claude-high-m`, settle the missing judgment and delegate revised instructions.
+**Capacity fallback**. `orch wait --fallback` and DAG pane workers can replace a worker after confirmed quota exhaustion or after transient capacity retries run out. CR handles account rotation for its supported providers. Native panes try an available account through the configured hook first, then pass the contract and prior evidence to a replacement pane. DAG nodes with `pane: false` can change keys on confirmed provider exhaustion within their original deadline. They reuse the same selection rules, including when a session ID is unavailable for a retry.
+
+For a confirmed provider stop, orch prefers an eligible peer anywhere in the purpose chain (Luna and Haiku, Terra and Sonnet, or Sol and Opus). The purpose order selects the Sol effort when it offers both. Next it checks later keys in chain order, then earlier keys from a different provider. Mechanical recovery prefers eligible Sonnet before Sol. The lineage is capped and skips exhausted model identities across efforts, exhausted providers reported by CR, and candidates that would compromise reviewer independence. Manual fallback uses the forward chain after account handling. A quality failure calls for diagnosing the gap and revising the contract or explicitly choosing a more capable worker.
 
 ## 5. Verification lanes
 
@@ -257,7 +271,7 @@ Plan verification at the same time you assign the production work. An author's o
 | Neutral | verify-neutral | `gemini-medium-m` (never given the author's self-assessment) | Original request, acceptance criteria, deliverables, evidence of actual behavior | Requirements checklist |
 | Adversarial | verify-adversarial | A different family from the author, `gemini-medium-m` forbidden. Default `claude-high-m`; `codex-high-m` if the author is Anthropic | One concrete attack target | A counterexample or grounds for refuting it |
 
-Default critical-lane placement: author OpenAI -> `claude-medium-m` (or `claude-high-m` if complex) · Anthropic -> `codex-high-l` (or `codex-high-m` if complex or full+) · Google -> `claude-medium-m` (or `claude-high-m` if complex). QA defaults to the lightest key of the other family; escalate only on complexity, full+, or a missed defect.
+Default critical-lane placement: author OpenAI -> `claude-medium-m` (or `claude-high-m` if complex) · Anthropic -> `codex-high-l` (or `codex-high-m` if complex or full+) · Google -> `claude-medium-m` (or `claude-high-m` if complex). For QA, use the least costly review-capable key from a different family. Choose a stronger key when complexity, full+, or a confirmed missed defect warrants it.
 
 | Mode | Mechanical | Critical | Neutral | Adversarial |
 |---|---|---|---|---|

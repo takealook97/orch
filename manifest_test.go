@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -30,8 +31,17 @@ func TestManifestEmbedded(t *testing.T) {
 	if !reflect.DeepEqual(got, catalog) {
 		t.Fatalf("embedded catalog differs: %#v", got)
 	}
-	if len(got) != 7 || len(mf.Models) != 6 || mf.Keys[2].Model != "sol" || mf.Keys[3].Model != "sol" {
+	if len(got) != 14 || len(mf.Models) != 9 {
 		t.Fatalf("unexpected catalog: %#v", mf)
+	}
+	var solKeys []string
+	for _, key := range mf.Keys {
+		if key.Model == "sol" {
+			solKeys = append(solKeys, key.Key)
+		}
+	}
+	if !slices.Equal(solKeys, []string{"codex-high-l", "codex-high-m"}) {
+		t.Fatalf("unexpected Sol keys: %v", solKeys)
 	}
 	if !reflect.DeepEqual(mf.Fallbacks, chains) {
 		t.Fatal("fallbacks differ")
@@ -119,7 +129,8 @@ func TestManifestTaskRecord(t *testing.T) {
 func TestManifestSpawnAndFallbackRecord(t *testing.T) {
 	r, f := overflowFixture(t)
 	cleanModelEnv(t)
-	overlayFile(t, "models: {sol: first-sol}\n")
+	overlayFile(t, "models: {opus: first-opus}\n")
+	t.Setenv("CLAUDE_CONFIG_DIR", t.TempDir())
 	timings.TrustSettlePrompt = 0
 	timings.KeyGap = 0
 	herdrRun = func(args ...string) ([]byte, error) {
@@ -131,8 +142,8 @@ func TestManifestSpawnAndFallbackRecord(t *testing.T) {
 		}
 		return f.run(args...)
 	}
-	w, err := spawn(spawnOpts{Run: r.ID, Key: "codex-high-l", Name: "first", Role: roleProduce, Purpose: "mech-impl", Account: "same", Cwd: t.TempDir()})
-	if err != nil || w.ModelID != "first-sol" {
+	w, err := spawn(spawnOpts{Run: r.ID, Key: "claude-high-l", Name: "first", Role: roleProduce, Purpose: "mech-impl", Account: "same", Cwd: t.TempDir()})
+	if err != nil || w.ModelID != "first-opus" {
 		t.Fatalf("spawn %+v %v", w, err)
 	}
 	if err := os.WriteFile(r.contractPath("first"), []byte(contractTemplate(r, "first", roleProduce, w.Key)), 0600); err != nil {
@@ -150,7 +161,7 @@ func TestManifestSpawnAndFallbackRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if saved.worker("first").ModelID != "first-sol" || saved.worker(name).ModelID != "fallback-sol" || saved.worker(name).Key != "codex-high-m" {
+	if saved.worker("first").ModelID != "first-opus" || saved.worker(name).ModelID != "fallback-sol" || saved.worker(name).Key != "codex-high-l" {
 		t.Fatalf("fallback records: %+v %+v", saved.worker("first"), saved.worker(name))
 	}
 }

@@ -104,11 +104,26 @@ func familiesOf(r *Run, names []string) ([]string, error) {
 		if w == nil {
 			return nil, fmt.Errorf("worker %q from --reviews is not in the run", n)
 		}
-		if !slices.Contains(out, w.Family) {
-			out = append(out, w.Family)
+		// A stale reference to a replaced worker also names every replacement's family:
+		// the work it hands over continues under the replacement's key.
+		for hops := 0; w != nil && hops <= maxFallbacks; hops++ {
+			if !slices.Contains(out, w.Family) {
+				out = append(out, w.Family)
+			}
+			w = replacementOf(r, w.Name)
 		}
 	}
 	return out, nil
+}
+
+// replacementOf is the worker that replaced name by fallback, if any.
+func replacementOf(r *Run, name string) *Worker {
+	for _, w := range r.Workers {
+		if w.FallbackOf == name {
+			return w
+		}
+	}
+	return nil
 }
 
 // criticsOf returns families of critical reviewers that review any of the same targets.

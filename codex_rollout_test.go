@@ -187,44 +187,22 @@ func rolloutFixture(t *testing.T, screen string, lines ...string) (*Run, *Worker
 func TestReaperSeesRolloutBlockWhileHerdrSaysWorking(t *testing.T) {
 	// Arrange
 	r, w, texts := rolloutFixture(t, "• Working (3s)\n› ", rolloutStarted, rolloutBlockLine)
-	t.Setenv("ORCH_BLOCK_RETRIES", "2")
+	t.Setenv("ORCH_BLOCK_RETRIES", "2") // ignored: a safety stop is terminal
 	rp := newReaper(r.ID)
 	var log strings.Builder
 
-	// Act: first pass detects, second pass after the backoff resumes.
-	if _, err := rp.once(&log); err != nil {
-		t.Fatal(err)
+	// Act: two passes, even after any backoff would have elapsed.
+	for i := 0; i < 2; i++ {
+		_ = withRun(r.ID, func(x *Run) error { x.worker(w.Name).BlockSeen = time.Now().Add(-time.Hour); return nil })
+		if _, err := rp.once(&log); err != nil {
+			t.Fatal(err)
+		}
 	}
+
+	// Assert: the rollout block is seen and alerted, but never resumed.
 	got, _ := loadRun(r.ID)
-	if got.worker(w.Name).BlockSeen.IsZero() || !hasEvent(got, "content-blocked: detected") {
-		t.Fatalf("not detected: %+v %q", got.worker(w.Name), got.Events)
-	}
-	_ = withRun(r.ID, func(x *Run) error { x.worker(w.Name).BlockSeen = time.Now().Add(-time.Hour); return nil })
-	if _, err := rp.once(&log); err != nil {
-		t.Fatal(err)
-	}
-
-	// Assert: the "working" status does not reset the retry count.
-	got, _ = loadRun(r.ID)
-	if b := got.worker(w.Name); b.BlockRetries != 1 || len(*texts) != 1 {
+	if b := got.worker(w.Name); len(*texts) != 0 || b.BlockRetries != 0 || !strings.Contains(b.Alert, "cyber_policy") {
 		t.Fatalf("worker %+v texts %q log %s", b, *texts, log.String())
-	}
-	if _, err := rp.once(&log); err != nil {
-		t.Fatal(err)
-	}
-	got, _ = loadRun(r.ID)
-	if b := got.worker(w.Name); b.BlockRetries != 1 || b.BlockSeen.IsZero() {
-		t.Fatalf("retry count reset while the rollout still shows the error: %+v", b)
-	}
-
-	// A new turn in the rollout counts as recovery again.
-	writeRollout(t, got.worker(w.Name).Rollout, rolloutStarted, rolloutBlockLine, rolloutStarted)
-	if _, err := rp.once(&log); err != nil {
-		t.Fatal(err)
-	}
-	got, _ = loadRun(r.ID)
-	if b := got.worker(w.Name); b.BlockRetries != 0 || !b.BlockSeen.IsZero() {
-		t.Fatalf("new turn did not recover: %+v", b)
 	}
 }
 
@@ -246,7 +224,7 @@ func TestReaperRolloutCapacityAndExhaustedAlert(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ = loadRun(r2.ID)
-	if a := got.worker(w2.Name).Alert; !strings.Contains(a, "cyber_policy") || !strings.Contains(a, "orch fallback b") {
+	if a := got.worker(w2.Name).Alert; !strings.Contains(a, "cyber_policy") || !strings.Contains(a, "terminal") {
 		t.Fatalf("alert %q", a)
 	}
 }
@@ -292,19 +270,13 @@ func TestWaitSeesRolloutBlockWhileHerdrSaysWorking(t *testing.T) {
 			// Act
 			out, err := waitWorkers(r.ID, []string{w.Name}, 2*time.Second, fallback)
 
-			// Assert
-			if err != nil || len(out) != 1 || out[0].Status != "content-blocked" {
+			// Assert: terminal with or without --fallback; no resume, no replacement.
+			if err != nil || len(out) != 1 || out[0].Status != "content-blocked" || !strings.Contains(out[0].Detail, "terminal") {
 				t.Fatalf("%+v %v", out, err)
 			}
-			if fallback && !strings.Contains(out[0].Detail, "without a contract") {
-				t.Fatalf("fallback was not attempted: %+v", out)
-			}
-			if !fallback && !strings.Contains(out[0].Detail, "orch fallback b") {
-				t.Fatalf("no next step: %+v", out)
-			}
 			got, _ := loadRun(r.ID)
-			if len(*texts) != 2 || got.worker("b").BlockRetries != 2 || got.worker("b").Status != "content-blocked" {
-				t.Fatalf("texts %q worker %+v", *texts, got.worker("b"))
+			if len(*texts) != 0 || got.worker("b").BlockRetries != 0 || got.worker("b").Status != "content-blocked" || len(got.Workers) != 1 {
+				t.Fatalf("texts %q workers %+v", *texts, got.Workers)
 			}
 		})
 	}

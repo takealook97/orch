@@ -139,7 +139,7 @@ func sourceFor(id string) string {
 		return "codex"
 	case ok && p.prefix == "gemini":
 		return "agy"
-	case strings.HasPrefix(id, "opus-") || strings.HasPrefix(id, "sonnet-") || strings.HasPrefix(id, "haiku-"):
+	case claudeNameRe.MatchString(id), claudeDisplayRe.MatchString(id):
 		return "claude"
 	}
 	return ""

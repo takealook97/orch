@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -52,16 +53,8 @@ func TestBlockHeuristics(t *testing.T) {
 		})
 	}
 	// None of orch's own follow-up prompts may trip a detector when echoed on screen.
-	for n := 0; n < 6; n++ {
-		if s := blockResumeText("w", n); blockText(s) || capacityText(s) || quotaText(s) {
-			t.Fatalf("resume %d trips a detector: %s", n, s)
-		}
-	}
 	if s := idleNudgeText("w", "/r.md"); blockText(s) || capacityText(s) || quotaText(s) {
 		t.Fatal(s)
-	}
-	if blockResumeText("w", 0) == blockResumeText("w", 1) {
-		t.Fatal("retries should rephrase")
 	}
 	for n, want := range []time.Duration{15, 30, 60, 120, 120} {
 		if got := blockBackoff(n); got != want*time.Second {
@@ -74,6 +67,9 @@ func TestBlockHeuristics(t *testing.T) {
 	}
 	if inc, ok := screenIncident(blockScreen); !ok || inc.name != "content-blocked" {
 		t.Fatal(inc.name)
+	}
+	if _, ok := screenIncident("permission denied\nSelected model is at capacity"); ok {
+		t.Fatal("confirmed denial must suppress capacity resume")
 	}
 	if _, ok := screenIncident(blockScreen + "\nquota exceeded"); ok {
 		t.Fatal("quota must win")
@@ -102,66 +98,43 @@ func blockFixture(t *testing.T, screen string) (*Run, *Worker, *atomic.Int32, *[
 	return r, w, sends, &texts
 }
 
-func TestBlockResumeRephrasesAndExhausts(t *testing.T) {
+func TestBlockStopIsTerminal(t *testing.T) {
 	r, w, sends, texts := blockFixture(t, blockScreen)
-	t.Setenv("ORCH_BLOCK_RETRIES", "2")
-	inc, acted, ex, err := resumeOnIncident(r.ID, w, blockScreen)
-	if inc.name != "content-blocked" || acted || ex || err != nil {
-		t.Fatalf("first sighting only starts the backoff: %v %v %v", acted, ex, err)
-	}
-	for i := 0; i < 2; i++ {
+	t.Setenv("ORCH_BLOCK_RETRIES", "2") // ignored: no automated resume of a safety stop
+	for i := 0; i < 3; i++ {
 		_ = withRun(r.ID, func(x *Run) error { x.worker("b").BlockSeen = time.Now().Add(-time.Hour); return nil })
-		if _, acted, _, err = resumeOnIncident(r.ID, w, blockScreen); !acted || err != nil {
-			t.Fatalf("retry %d: %v %v", i, acted, err)
+		inc, acted, _, err := resumeOnIncident(r.ID, w, blockScreen)
+		if inc.name != "content-blocked" || acted || err != nil {
+			t.Fatalf("pass %d: %v %v", i, acted, err)
 		}
 	}
 	got, _ := loadRun(r.ID)
-	if b := got.worker("b"); b.BlockRetries != 2 || b.CapacityRetries != 0 || sends.Load() != 2 {
-		t.Fatalf("worker %+v sends %d", b, sends.Load())
-	}
-	if len(*texts) != 2 || (*texts)[0] == (*texts)[1] || !strings.HasPrefix((*texts)[0], promptMarker("b")) {
-		t.Fatalf("texts %q", *texts)
-	}
-	_ = withRun(r.ID, func(x *Run) error { x.worker("b").BlockSeen = time.Now().Add(-time.Hour); return nil })
-	if _, acted, ex, _ = resumeOnIncident(r.ID, w, blockScreen); acted || !ex {
-		t.Fatal("retries should be exhausted")
-	}
-	// Working again ends the incident.
-	got, _ = loadRun(r.ID)
-	noteRecovered(r.ID, got.worker("b"), "", true)
-	got, _ = loadRun(r.ID)
-	if b := got.worker("b"); b.BlockRetries != 0 || !b.BlockSeen.IsZero() {
-		t.Fatalf("%+v", b)
-	}
-	if !strings.Contains(workerCapacityStatus(&Worker{Status: "prompted", BlockRetries: 1}), "content-blocked 1/") {
-		t.Fatal("status line")
+	if b := got.worker("b"); b.BlockRetries != 0 || sends.Load() != 0 || len(*texts) != 0 {
+		t.Fatalf("worker %+v sends %d texts %q", b, sends.Load(), *texts)
 	}
 }
 
-func TestWaitBlockExhaustsAndLeavesCodex(t *testing.T) {
+func TestWaitBlockIsTerminalAndRefusesFallback(t *testing.T) {
 	for _, fallback := range []bool{false, true} {
 		t.Run(fmt.Sprint(fallback), func(t *testing.T) {
 			r, w, sends, _ := blockFixture(t, blockScreen)
-			t.Setenv("ORCH_BLOCK_RETRIES", "2")
 			old := blockDelay
 			blockDelay = func(int) time.Duration { return 8 * time.Millisecond }
 			t.Cleanup(func() { blockDelay = old })
 			out, err := waitWorkers(r.ID, []string{w.Name}, time.Second, fallback)
-			if err != nil || len(out) != 1 || out[0].Status != "content-blocked" {
+			if err != nil || len(out) != 1 || out[0].Status != "content-blocked" || !strings.Contains(out[0].Detail, "terminal") {
 				t.Fatalf("%+v %v", out, err)
 			}
-			if fallback && !strings.Contains(out[0].Detail, "without a contract") {
-				t.Fatalf("fallback was not attempted: %+v", out)
-			}
-			if !fallback && !strings.Contains(out[0].Detail, "orch fallback b") {
-				t.Fatalf("no next step: %+v", out)
-			}
 			got, _ := loadRun(r.ID)
-			if sends.Load() != 2 || got.worker("b").Status != "content-blocked" {
-				t.Fatalf("sends %d worker %+v", sends.Load(), got.worker("b"))
+			if sends.Load() != 0 || got.worker("b").Status != "content-blocked" || len(got.Workers) != 1 {
+				t.Fatalf("sends %d workers %+v", sends.Load(), got.Workers)
 			}
-			if !blockedCodex(r.ID, "b") {
-				t.Fatal("manual fallback would stay on Codex")
+			// An explicit orch fallback of a known safety block is refused too.
+			if _, err := doFallback(r.ID, "b", "manual"); !errors.Is(err, errSafetyStop) {
+				t.Fatalf("manual fallback: %v", err)
+			}
+			if got, _ = loadRun(r.ID); len(got.Workers) != 1 {
+				t.Fatalf("replacement spawned: %+v", got.Workers)
 			}
 		})
 	}
@@ -220,7 +193,7 @@ func TestReaperAlertsOnExhaustedBlockAndDialog(t *testing.T) {
 		t.Fatal(err)
 	}
 	got, _ := loadRun(r.ID)
-	if a := got.worker(w.Name).Alert; !strings.Contains(a, "cyber_policy") || !strings.Contains(a, "orch fallback b") {
+	if a := got.worker(w.Name).Alert; !strings.Contains(a, "cyber_policy") || !strings.Contains(a, "terminal") {
 		t.Fatalf("alert %q", a)
 	}
 	// A worker parked at an approval dialog is reported after two polls.
@@ -303,57 +276,31 @@ func TestHeadHooksCarryAlerts(t *testing.T) {
 	}
 }
 
-func TestTaskBlockResume(t *testing.T) {
-	for _, mode := range []string{"recovers", "exhausts"} {
-		t.Run(mode, func(t *testing.T) {
-			taskEnv(t)
-			t.Setenv("ORCH_BLOCK_RETRIES", "2")
-			old := blockDelay
-			blockDelay = func(int) time.Duration { return time.Millisecond }
-			t.Cleanup(func() { blockDelay = old })
-			dir := t.TempDir()
-			count := filepath.Join(dir, "count")
-			argsLog := filepath.Join(dir, "args")
-			script := fmt.Sprintf(`n=0
+func TestTaskBlockIsTerminal(t *testing.T) {
+	taskEnv(t)
+	t.Setenv("ORCH_BLOCK_RETRIES", "2") // ignored
+	dir := t.TempDir()
+	count := filepath.Join(dir, "count")
+	script := fmt.Sprintf(`n=0
 [ ! -f %q ] || n=$(cat %q)
-n=$((n+1))
-echo "$n" > %q
-printf '%%s\n' "$@" >> %q
+echo "$((n+1))" > %q
 echo '{"thread_id":"session-one"}'
-`, count, count, count, argsLog)
-			if mode == "recovers" {
-				script += "if [ \"$n\" -gt 1 ]; then echo '{\"type\":\"item.completed\",\"item\":{\"type\":\"agent_message\",\"text\":\"finished\"}}'; exit 0; fi\n"
-			}
-			// Codex exits 0 after a policy stop; the JSON error event is the signal.
-			script += "echo '" + blockJSON + "'\nexit 0\n"
-			fakeCLI(t, "codex", script)
-			task, err := newTask("ask", "codex-low-h", "refactor the parser", dir)
-			if err != nil {
-				t.Fatal(err)
-			}
-			// The fake exits on completion; allow ample time for process startup under load.
-			task.TimeoutMS = 30000
-			task.MaxOutput = 2000
-			if err = runTask(task); err != nil {
-				t.Fatal(err)
-			}
-			args, _ := os.ReadFile(argsLog)
-			if !strings.Contains(string(args), "session-one") || strings.Contains(strings.ToLower(string(args)), "cyber") {
-				t.Fatalf("resume args: %s", args)
-			}
-			if mode == "recovers" {
-				if task.Status != "done" || task.BlockRetries != 1 || task.Answer != "finished" {
-					t.Fatalf("%+v", task)
-				}
-				return
-			}
-			if task.Status != "failed" || task.BlockRetries != 2 || task.CapacityRetries != 0 {
-				t.Fatalf("%+v", task)
-			}
-			if !strings.Contains(taskReport(task, false), "content-blocked retries: 2/2") {
-				t.Fatal(taskReport(task, false))
-			}
-		})
+`, count, count, count)
+	// Codex exits 0 after a policy stop; the JSON error event is the signal.
+	script += "echo '" + blockJSON + "'\nexit 0\n"
+	fakeCLI(t, "codex", script)
+	task, err := newTask("ask", "codex-low-h", "refactor the parser", dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.TimeoutMS = 30000
+	task.MaxOutput = 2000
+	if err = runTask(task); err != nil {
+		t.Fatal(err)
+	}
+	n, _ := os.ReadFile(count)
+	if strings.TrimSpace(string(n)) != "1" || task.Status != "failed" || task.BlockRetries != 0 || task.Key != "codex-low-h" {
+		t.Fatalf("runs %q task %+v", n, task)
 	}
 }
 

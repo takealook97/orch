@@ -28,7 +28,7 @@ Delegation
   orch test [--fresh] [--cwd DIR] [--max-lines N] [--timeout MS] [--json] "CMD"
                                         ask/do/test: flags first; the text starts at the first
                                         non-flag argument (use -- before text that starts with -)
-	orch models [--markdown|--json]         seven canonical keys (codex-medium-h: deprecated Luna alias)
+  orch models [--markdown|--json]        catalog keys, model tiers, and effort (codex-medium-h: deprecated Luna alias)
   orch models refresh [--dry-run] [--repo DIR]  probe newest ids; commit and push from a temp worktree, then update
   orch stats [--since 168h] [--json]     read-only local task, pane and Head statistics
   orch report [--run ID|--for-terminal T] [--json|--html [--open]] [--full]  concise run report: report.md (default), JSON, or HTML in the run dir; --full appends the run record

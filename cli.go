@@ -52,7 +52,7 @@ func claudeModelArgs(name string) (string, string) {
 
 // modelArgs selects the resolved model and effort for every CLI invocation.
 func modelArgs(m Model) ([]string, error) {
-	m, id, _, err := resolveModel(m)
+	m, id, source, err := resolveModel(m)
 	if err != nil {
 		return nil, err
 	}
@@ -60,11 +60,13 @@ func modelArgs(m Model) ([]string, error) {
 	if m.Kind == "claude" {
 		cliID, suffix := claudeModelArgs(id)
 		args = []string{"--model", cliID}
-		if suffix == "" && id != m.Default {
+		// New keys set their own effort even when the shared name encodes a
+		// default. An effort suffix in a per-key environment override still wins.
+		if m.claudeEffortFromName && suffix == "" && id != m.Default {
 			// An override without an effort (CLAUDE_HIGH_M=opus) keeps the key's default effort.
 			_, suffix = claudeModelArgs(m.Default)
 		}
-		if suffix != "" {
+		if suffix != "" && (m.claudeEffortFromName || source == "env") {
 			return append(args, "--effort", suffix), nil
 		}
 	}

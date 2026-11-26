@@ -1,5 +1,5 @@
 type: refactor
-description: Refactoring. Survey the blast radius -> claude-high-m for the core, codex-high-l in parallel for mechanical shards -> verify behavior stays identical
+description: Refactoring. Survey the blast radius -> plan and implement in parallel by worktree -> verify behavior stays identical
 default_mode: full
 stages:
   recon:
@@ -16,19 +16,31 @@ stages:
     notes: "Author is the Head (spawn with --author-family head); default the lightest other-family key: Head Anthropic -> codex-high-l, Head OpenAI -> claude-medium-m; codex-high-m / claude-high-m only when the design is complex. 5-10 min pre-implementation challenge of decisions.md: missing requirements, conflicts with the existing system, needless abstraction, migration risk, rollback path. No code review."
   produce:
     parallel: by_worktree
-    model: claude-high-m
-    purpose: hard-impl
-    mechanics: codex-high-l
-    notes: Use claude-high-m for core changes; use codex-high-l per shard (mech-impl) for applying repetitive patterns
+    model: claude-high-l
+    purpose: mech-impl
+    notes: >-
+      State expected behavior, affected interfaces or files, and the acceptance check in the contract.
+      Owner preference: claude-high-l (Opus low) for a complete plan, codex-high-l (Sol low) as the documented alternate; qualified Sonnet (or Terra) suits very narrow fixes. The worker's actual family decides the critical reviewer: Claude-authored -> codex-high-l (codex-high-m for a named deeper review), Codex-authored -> independent Claude.
+      Return plan gaps to the Head. Diagnose an ordinary test failure at the selected effort. Use a higher-effort key explicitly only for a named unresolved reasoning need.
   verify:
     start: per_shard
     lanes:
       mechanical: { run: true, model: codex-low-h, required: true }
-      critical: { model: other_family(author), pane: false, required: true }
-      adversarial: { model: "other_family(author, critical)", when: "mode == full+" }
+      critical: { model: other_family(author), pane: true, required: true }
+      adversarial: { model: "other_family(author, critical)", pane: true, when: "mode == full+" }
   integrate:
     owner: head
-    mechanics: head
+    mechanics: codex-medium-m
     escalate_to: codex-high-l
-    notes: "Clean merge: Head runs git merge and orch test directly, no model. Textual conflicts: codex-high-l. Semantic conflicts: claude-high-m. Merge all clean worktrees in one pass, then run the full suite and the interface contract tests once; on failure, find the culprit by reverting merges newest first. Merge one at a time only for worktrees that touch shared files (config, lockfiles, schema)."
+    notes: >-
+      Head chooses and adjudicates integration. For normal orch-managed worktrees,
+      use orch merge --test with the repository canonical affected check on the
+      final tree once; a clean merge needs no new worker solely for integration.
+      Delegate manual Git mechanics. Merge worktrees touching shared files one at
+      a time. Delegate textual conflicts to codex-high-l; Head decides semantic
+      conflicts before delegated application. Finish when checks and required
+      reviews meet the original acceptance criteria. A follow-up fix requires
+      evidence of an unmet criterion or a regression caused by the change. After
+      two failed fixes, a revised approach requires a new diagnosis; otherwise
+      report blocked.
 retry_limit: 2

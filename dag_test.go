@@ -235,7 +235,7 @@ J`)
 
 func TestDagInlineAskFallsBackOnQuota(t *testing.T) {
 	fakeCLI(t, "codex", `echo "ERROR: quota exceeded"; exit 1`)
-	fakeCLI(t, "agy", `printf '# Result\nfound it\nstatus: done\n'`)
+	fakeCLI(t, "claude", `printf '{"result":"found it\\nstatus: done"}\n'`)
 	y := `nodes:
   - {name: recon, model: codex-low-h, role: recon, purpose: explore, pane: false}
 `
@@ -245,7 +245,7 @@ func TestDagInlineAskFallsBackOnQuota(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
-	if ns := st.Nodes["recon"]; ns.Status != "done" || !strings.Contains(ns.Detail, "gemini-medium-m") || ns.Worker != "task-3" {
+	if ns := st.Nodes["recon"]; ns.Status != "done" || !strings.Contains(ns.Detail, "claude-low-h") || ns.Worker != "task-2" {
 		t.Fatalf("recon = %+v\n%s", ns, out.String())
 	}
 }

@@ -34,12 +34,12 @@ func TestClaudeTaskArgv(t *testing.T) {
 	}
 }
 
-func TestManifestRejectsClaudeEffortConflict(t *testing.T) {
-	s := strings.Replace(string(embeddedModels), "    model: sonnet\n    effort: \"\"", "    model: sonnet\n    effort: \"medium\"", 1)
+func TestManifestRejectsInvalidClaudeKeyEffort(t *testing.T) {
+	s := strings.Replace(string(embeddedModels), "    model: sonnet\n    effort: \"\"", "    model: sonnet\n    effort: \"invalid\"", 1)
 	if s == string(embeddedModels) {
 		t.Fatal("fixture did not change")
 	}
-	if _, err := loadManifest([]byte(s)); err == nil || !strings.Contains(err.Error(), "conflicts") {
+	if _, err := loadManifest([]byte(s)); err == nil || !strings.Contains(err.Error(), "invalid family, tier or effort") {
 		t.Fatalf("got %v", err)
 	}
 }

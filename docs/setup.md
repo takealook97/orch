@@ -10,8 +10,8 @@ This guide takes a machine from nothing to a working `orch` Head. It covers prer
 | Go 1.27+ | builds the `orch` binary | `go version` |
 | Legacy Herdr (tested with 0.8.2) or Herdr.app with herdr-core | pane backend | legacy: `command -v herdr`; app: `command -v hc`, `command -v herdr-app`, `hc server status` |
 | `git` | contract scope checks and changed-file detection | `git --version` |
-| `codex` CLI, logged in | runs `codex-low-h` `codex-medium-m` `codex-high-l` `codex-high-m` | `command -v codex` |
-| `claude` CLI, logged in | runs `claude-high-m` `claude-medium-m` | `command -v claude` |
+| `codex` CLI, logged in | runs the `codex-*` catalog keys | `command -v codex` |
+| `claude` CLI, logged in | runs the `claude-*` catalog keys | `command -v claude` |
 | `agy` CLI, logged in | runs `gemini-medium-m` | `command -v agy` |
 | `python3` (optional) | only for the cr account adapter and the eval harness | `python3 --version` |
 | `~/.local/bin` on `PATH` | `orch` is linked there | `echo $PATH` |
@@ -79,7 +79,7 @@ Run it from a pane inside Herdr; outside Herdr the "Herdr session" check fails b
 Smoke test from a Head pane:
 
 ```bash
-orch models                                   # the 7 canonical catalog keys
+orch models                                   # list canonical catalog keys
 orch run new --text "smoke test" --mode light
 orch contract new probe --role recon --model codex-low-h
 orch spawn --model codex-low-h --name probe --role recon --purpose explore
@@ -147,7 +147,7 @@ For each checkout it asks origin for its current default branch (`git ls-remote 
 
 `--dry-run` compares with origin through `git ls-remote` only: it writes no refs, no `FETCH_HEAD` and no stamp, and runs no install. `--models` then runs the model id refresh whenever an `orch` checkout is configured, even if that checkout was skipped.
 
-`orch models refresh` never edits your checkout. It fetches origin's default branch, adds a detached temporary worktree under `$TMPDIR`, and there edits `models.yaml`, regenerates the docs, runs the catalog tests, commits `chore: update model ids` (alias changes in the body) and pushes `HEAD` to origin's default branch. The worktree is removed afterwards. Your checkout then follows through the same step as `orch update`: fast-forward when it is safe, then reinstall. A failure before the push leaves origin and the checkout unchanged and the next run starts over; a failed reinstall is retried by the next `orch update`. `--dry-run` reads origin with `ls-remote` and candidates from the checkout's `models.yaml`, and neither fetches nor probes.
+`orch models refresh` never edits your checkout. It fetches origin's default branch, adds a detached temporary worktree under `$TMPDIR`, and there edits `models.yaml`, regenerates the docs, runs the catalog tests, commits `chore: update model ids` (alias changes in the body) and pushes `HEAD` to origin's default branch. The worktree is removed afterwards. Your checkout then follows through the same step as `orch update`: fast-forward when it is safe, then reinstall. A failure before the push leaves origin and the checkout unchanged and the next run starts over; a failed reinstall is retried by the next `orch update`. `--dry-run` reads origin with `ls-remote` and candidates from the checkout's `models.yaml`, and neither fetches nor probes. Codex and Gemini refresh only to newer versions within their current model line. Claude IDs, including Haiku and Fable, are maintained manually because the Claude CLI has no model-list command.
 
 Any orch command starts a detached `orch update --quiet` when `~/.orch/update.stamp` is older than 6 hours (`ORCH_AUTO_UPDATE_INTERVAL`, a Go duration such as `12h`) and does not wait for it. Only a stale stamp takes the non-blocking lock `~/.orch/update.trigger`; the stamp is checked again under it, so concurrent commands start one update. `orch update` and `orch models refresh` never trigger it. Workers (`ORCH_ROLE=worker`) never trigger it; `ORCH_AUTO_UPDATE=0` turns it off. On macOS `orch install` also registers `~/Library/LaunchAgents/ai.deepeet.orch-update.plist`, which runs `orch update --models` daily at 03:00 with output in `~/.orch/update.launchd.log`; `orch uninstall --apply` removes it. If `launchctl print` does not find the agent, `orch install` registers it again even when the plist is unchanged, and a failed `launchctl bootstrap` fails the install.
 
@@ -187,4 +187,4 @@ Close any open runs first with `orch run end` or `orch gc --orphans`.
 Catalog: [README](../README.md#model-catalog); defaults come from `models.yaml`; inspect resolved values with `orch models`.
 <!-- orch:models:end -->
 
-Use Luna for broad cheap lookup and extraction, Terra for constrained writing and scoped code fixes, and Sol for larger planned implementation and general debugging. Screen work is a candidate Terra role, not benchmark-proven superiority. Creative writing and deep document work keep the Sonnet/Opus defaults; Gemini remains the independent neutral-review default.
+Choose Luna or Haiku high (`claude-low-h`) for qualified lookup and extraction. Choose Terra or Sonnet for qualified scoped fixes and writing. The cost gate starts at Sol and Opus. Prefer Opus low (`claude-high-l`), with Sol low (`codex-high-l`) as the alternate, when the plan specifies expected behavior, affected interfaces or files, and the acceptance check. This preference holds whatever the Head vendor; the worker's actual author family picks the critical reviewer: Claude-authored work gets Sol low (`codex-high-l`), or Sol medium (`codex-high-m`) for a named deeper review, and Codex-authored work gets an independent Claude reviewer. Use qualified Terra or Sonnet for narrow fixes. Return plan gaps to the Head and select higher effort only for a named unresolved reasoning need. Diagnose a first ordinary test failure at the selected effort. Select Astra or Fable explicitly when the contract warrants a frontier model. Use medium (`codex-top-m` or `claude-top-m`) for bounded reasoning and high (`codex-top-h` or `claude-top-h`) for substantial ambiguity or deep reasoning. Gemini remains the independent neutral-review default. Direct `orch ask` and `orch do` keep their selected key. After account or session recovery, pane and inline DAG fallback can select an eligible purpose-chain peer for confirmed provider exhaustion. Replacing a frontier model requires an explicitly authorized key.

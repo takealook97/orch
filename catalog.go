@@ -27,10 +27,12 @@ type Model struct {
 	Cost    string
 	Summary string
 	Default string // model id used when modelVar(m) is unset
-	Effort  string // empty when the CLI takes no effort flag (gemini carries it in the model id)
+	Effort  string // key effort when explicit; legacy Claude and Gemini defaults encode effort in the model name
 	// An invocation pins its selection before slow account or pane setup begins.
 	resolvedID     string
 	resolvedSource string
+	// Older Claude keys let the model name supply effort before a key overlay.
+	claudeEffortFromName bool
 }
 
 const (
@@ -147,27 +149,107 @@ func checkLane(role string, m Model, authors, critics []string) (warnings []stri
 
 // nextFallback returns the next key in the purpose chain after current that passes lane checks.
 func nextFallback(purpose, current, role string, authors, critics []string, tried []string) (Model, bool) {
+	return selectFallback(purpose, current, role, authors, critics, tried, false)
+}
+
+// selectFallback keeps ordinary fallback forward-only. A confirmed capacity stop
+// prefers a purpose-eligible peer, then allows an earlier key from another family.
+func selectFallback(purpose, current, role string, authors, critics, tried []string, capacity bool) (Model, bool) {
 	chain := chains[purpose]
-	start := slices.Index(chain, canonicalModelKey(current)) + 1
+	current = canonicalModelKey(current)
+	if frontierKey(current) {
+		return Model{}, false
+	}
+	start := slices.Index(chain, current) + 1
+	var from Model
+	if capacity {
+		var err error
+		from, err = modelByKey(current)
+		if err != nil {
+			return Model{}, false
+		}
+	}
+	// Saved Haiku medium contracts occupy the same position as Haiku high.
+	if start == 0 && current == "claude-low-m" {
+		start = slices.Index(chain, "claude-low-h") + 1
+	}
 	// Normalize into fresh storage: callers may retain saved legacy keys.
-	triedCanonical := make([]string, 0, len(tried))
+	triedCanonical := []string{current}
+	triedModels := map[string]bool{}
 	for _, key := range tried {
 		triedCanonical = append(triedCanonical, canonicalModelKey(key))
 	}
-	for _, key := range chain[start:] {
-		if slices.Contains(triedCanonical, key) || slices.Contains(embeddedManifest.Rules.FallbackSkip[canonicalModelKey(current)], key) {
+	if capacity {
+		for _, key := range triedCanonical {
+			if m, err := modelByKey(key); err == nil {
+				if identity, err := fallbackModelIdentity(m); err == nil {
+					triedModels[identity] = true
+				}
+			}
+		}
+	}
+	var forward, earlier Model
+	for i, key := range chain {
+		if (!capacity && i < start) || frontierKey(key) || slices.Contains(triedCanonical, key) ||
+			slices.Contains(embeddedManifest.Rules.FallbackSkip[current], key) {
 			continue
 		}
 		m, err := modelByKey(key)
 		if err != nil {
 			continue
 		}
+		if capacity {
+			identity, err := fallbackModelIdentity(m)
+			if err != nil || triedModels[identity] {
+				continue
+			}
+		}
 		if _, err := checkLane(role, m, authors, critics); err != nil {
 			continue
 		}
-		return m, true
+		if !capacity || m.Family != from.Family && peerTier(m.Tier) == from.Tier {
+			return m, true
+		}
+		if i >= start && forward.Key == "" {
+			forward = m
+		} else if i < start && m.Family != from.Family && earlier.Key == "" {
+			earlier = m
+		}
 	}
-	return Model{}, false
+	if forward.Key != "" {
+		return forward, true
+	}
+	return earlier, earlier.Key != ""
+}
+
+func frontierKey(key string) bool {
+	return strings.HasSuffix(key, "-top-h") || strings.HasSuffix(key, "-top-m")
+}
+
+func fallbackModelIdentity(m Model) (string, error) {
+	id, err := modelID(m)
+	if m.Kind == "claude" {
+		id, _ = claudeModelArgs(id)
+	}
+	return m.Kind + " " + id, err
+}
+
+func peerTier(tier string) string {
+	switch tier {
+	case "Luna":
+		return "Haiku"
+	case "Haiku":
+		return "Luna"
+	case "Terra":
+		return "Sonnet"
+	case "Sonnet":
+		return "Terra"
+	case "Sol":
+		return "Opus"
+	case "Opus":
+		return "Sol"
+	}
+	return ""
 }
 
 // withoutKind adds every chain key of the given CLI kind to tried, so a fallback must
@@ -175,7 +257,7 @@ func nextFallback(purpose, current, role string, authors, critics []string, trie
 func withoutKind(purpose, kind string, tried []string) []string {
 	out := slices.Clone(tried)
 	for _, key := range chains[purpose] {
-		if m, err := modelByKey(key); err == nil && m.Kind == kind {
+		if m, err := modelByKey(key); err == nil && m.Kind == kind && !slices.Contains(out, key) {
 			out = append(out, key)
 		}
 	}
@@ -262,9 +344,6 @@ func loadManifest(data []byte) (*modelManifest, error) {
 		if k.Family != map[string]string{"codex": familyOpenAI, "claude": familyAnthropic, "agy": familyGoogle}[k.Kind] || k.Tier == "" || !validEffort(k.Effort) {
 			return nil, fmt.Errorf("invalid family, tier or effort for %s", k.Key)
 		}
-		if _, suffix := claudeModelArgs(mf.Models[k.Model]); k.Kind == "claude" && suffix != "" && k.Effort != "" {
-			return nil, fmt.Errorf("%s: effort %q conflicts with effort suffix %q in model name", k.Key, k.Effort, suffix)
-		}
 	}
 	for alias, target := range mf.Aliases {
 		if alias == "" || keys[alias] || !keys[target] {
@@ -322,7 +401,11 @@ func (mf *modelManifest) catalog() ([]Model, error) {
 		if !ok {
 			return nil, fmt.Errorf("unknown model name %s", k.Model)
 		}
-		out = append(out, Model{Key: k.Key, Kind: k.Kind, Family: k.Family, Tier: k.Tier, Name: k.Model, Cost: k.Cost, Summary: k.Use, Default: id, Effort: k.Effort})
+		out = append(out, Model{
+			Key: k.Key, Kind: k.Kind, Family: k.Family, Tier: k.Tier, Name: k.Model,
+			Cost: k.Cost, Summary: k.Use, Default: id, Effort: k.Effort,
+			claudeEffortFromName: k.Kind == "claude" && k.Effort == "",
+		})
 	}
 	return out, nil
 }

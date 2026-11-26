@@ -169,6 +169,11 @@ func (rp *reaper) supervise(w *Worker, log io.Writer) {
 		return
 	}
 	noteRecovered(rp.runID, w, screen, false)
+	if screenDenial(screen) {
+		delete(rp.stalled, w.Name)
+		alert(screenDenialAlert)
+		return
+	}
 	if quotaText(screen) {
 		delete(rp.stalled, w.Name)
 		alert("usage quota is exhausted; run orch fallback " + w.Name)
@@ -205,6 +210,10 @@ func (rp *reaper) supervise(w *Worker, log io.Writer) {
 // stop, which keeps priority as it does in wait.
 func (rp *reaper) onRolloutIncident(w *Worker, inc incident, screen string, stamp func(string, ...any), alert func(string)) {
 	delete(rp.stalled, w.Name)
+	if screenDenial(screen) {
+		alert(screenDenialAlert)
+		return
+	}
 	if quotaText(screen) {
 		alert("usage quota is exhausted; run orch fallback " + w.Name)
 		return
@@ -219,7 +228,7 @@ func reportIncident(w *Worker, inc incident, acted, exhausted bool, err error, s
 	case err != nil:
 		stamp("%s resume %s: %v", inc.name, w.Name, err)
 	case exhausted && inc.name == blockIncident.name:
-		alert("Codex keeps stopping it with \"This content can't be shown\" (cyber_policy) after every retry; run orch fallback " + w.Name + " to move it to a non-Codex key")
+		alert("Codex stopped it with a cyber_policy safety block; this is terminal, so orch does not resume, rephrase or fall back automatically. The Head or user decides the next step")
 	case exhausted:
 		alert("the model stays at capacity after every retry; run orch fallback " + w.Name)
 	case acted:

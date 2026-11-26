@@ -19,12 +19,19 @@ func TestCatalogFixed(t *testing.T) {
 		"codex-medium-m":  {"terra", "medium"},
 		"codex-high-l":    {"sol", "low"},
 		"codex-high-m":    {"sol", "medium"},
+		"codex-top-h":     {"astra", "high"},
+		"codex-top-m":     {"astra", "medium"},
+		"claude-low-h":    {"haiku", "high"},
+		"claude-low-m":    {"haiku", ""},
+		"claude-high-l":   {"opus", "low"},
 		"claude-high-m":   {"opus", ""},
 		"claude-medium-m": {"sonnet", ""},
+		"claude-top-h":    {"fable", "high"},
+		"claude-top-m":    {"fable", ""},
 		"gemini-medium-m": {"gemini-flash", ""},
 	}
 	if len(catalog) != len(want) {
-		t.Fatalf("catalog has %d keys, want seven", len(catalog))
+		t.Fatalf("catalog has %d keys, want %d", len(catalog), len(want))
 	}
 	for _, m := range catalog {
 		w, ok := want[m.Key]
@@ -142,6 +149,10 @@ func TestLaneConstraints(t *testing.T) {
 		{roleCritical, "claude-medium-m", []string{familyOpenAI}, nil, false, false},
 		{roleCritical, "codex-high-m", []string{familyOpenAI}, nil, true, false},
 		{roleCritical, "codex-medium-m", []string{familyOpenAI}, nil, true, false},
+		{roleCritical, "codex-top-m", []string{familyOpenAI}, nil, true, false},
+		{roleCritical, "claude-top-m", []string{familyOpenAI}, nil, false, false},
+		{roleCritical, "claude-top-m", []string{familyAnthropic}, nil, true, false},
+		{roleAdversarial, "claude-low-m", []string{familyAnthropic}, nil, true, false},
 		{roleNeutral, "codex-medium-m", []string{familyOpenAI}, nil, true, false},
 		{roleAdversarial, "codex-medium-m", []string{familyOpenAI}, nil, true, false},
 		{roleCritical, "claude-high-m", []string{familyOpenAI, familyAnthropic}, nil, true, false},
@@ -167,10 +178,19 @@ func TestLaneConstraints(t *testing.T) {
 }
 
 func TestFallbackRespectsFamily(t *testing.T) {
-	// Critical review of an Anthropic author: claude-medium-m/claude-high-m are skipped.
-	m, ok := nextFallback("verify-critical", "claude-medium-m", roleCritical, []string{familyAnthropic}, nil, []string{"claude-medium-m"})
+	// Critical review of a Claude author starts at Sol low; Claude keys are skipped.
+	m, ok := nextFallback("verify-critical", "", roleCritical, []string{familyAnthropic}, nil, nil)
 	if !ok || m.Key != "codex-high-l" {
 		t.Fatalf("got %v %v", m.Key, ok)
+	}
+	// A Codex author gets an independent Claude reviewer at Sonnet medium, then Opus medium.
+	m, ok = nextFallback("verify-critical", "", roleCritical, []string{familyOpenAI}, nil, nil)
+	if !ok || m.Key != "claude-medium-m" {
+		t.Fatalf("codex-authored critical = %s %v", m.Key, ok)
+	}
+	m, ok = nextFallback("verify-critical", "claude-medium-m", roleCritical, []string{familyOpenAI}, nil, []string{"claude-medium-m"})
+	if !ok || m.Key != "claude-high-m" {
+		t.Fatalf("codex-authored critical escalation = %s %v", m.Key, ok)
 	}
 	// Escalate within OpenAI after the cheaper critical reviewer is exhausted.
 	m, ok = nextFallback("verify-critical", "codex-high-l", roleCritical, []string{familyAnthropic}, nil, []string{"codex-high-l"})
@@ -1044,25 +1064,34 @@ func TestLunaAliasAndOverridePrecedence(t *testing.T) {
 }
 
 func TestTierFallbacksAndAliases(t *testing.T) {
+	cleanModelEnv(t)
 	for _, tc := range []struct {
 		purpose, current string
 		tried            []string
 		want             string
 	}{
-		{"explore", "codex-low-h", nil, "codex-medium-m"},
-		{"explore", "codex-medium-h", nil, "codex-medium-m"},
+		{"explore", "codex-low-h", nil, "claude-low-h"},
+		{"explore", "codex-medium-h", nil, "claude-low-h"},
+		{"explore", "claude-low-h", nil, "codex-medium-m"},
+		{"explore", "claude-low-m", nil, "codex-medium-m"},
 		{"explore", "codex-medium-m", nil, "gemini-medium-m"},
-		{"extract", "codex-medium-h", nil, "codex-medium-m"},
-		{"extract", "codex-medium-m", nil, "codex-high-m"},
-		{"extract", "codex-high-m", nil, "claude-medium-m"},
-		{"mech-impl", "", nil, "codex-medium-m"},
-		{"mech-impl", "codex-medium-m", nil, "codex-high-l"},
-		{"mech-impl", "codex-high-l", nil, "codex-high-m"},
-		{"mech-impl", "codex-high-m", nil, "claude-medium-m"},
-		{"explore", "", []string{"codex-medium-h"}, "codex-medium-m"},
-		{"explore", "", []string{"codex-low-h", "codex-medium-m"}, "gemini-medium-m"},
-		{"explore", "codex-medium-h", []string{"codex-low-h", "codex-medium-m", "gemini-medium-m"}, ""},
-		{"verify-mech", "codex-medium-m", nil, "codex-high-m"},
+		{"explore", "gemini-medium-m", nil, ""},
+		{"extract", "codex-medium-h", nil, "claude-low-h"},
+		{"extract", "claude-low-h", nil, "codex-medium-m"},
+		{"extract", "codex-medium-m", nil, "claude-medium-m"},
+		{"extract", "claude-medium-m", nil, "codex-high-m"},
+		{"extract", "codex-high-m", nil, ""},
+		{"web", "gemini-medium-m", nil, "claude-low-h"},
+		{"web", "claude-low-h", nil, "claude-medium-m"},
+		{"mech-impl", "", nil, "claude-medium-m"},
+		{"mech-impl", "claude-medium-m", nil, "codex-medium-m"},
+		{"mech-impl", "codex-medium-m", nil, "claude-high-l"},
+		{"mech-impl", "claude-high-l", nil, "codex-high-l"},
+		{"mech-impl", "codex-high-l", nil, ""},
+		{"explore", "", []string{"codex-medium-h"}, "claude-low-h"},
+		{"explore", "", []string{"codex-low-h", "claude-low-h", "codex-medium-m"}, "gemini-medium-m"},
+		{"explore", "codex-medium-h", []string{"codex-low-h", "claude-low-h", "codex-medium-m", "gemini-medium-m"}, ""},
+		{"verify-mech", "codex-medium-m", nil, "claude-medium-m"},
 	} {
 		before := slices.Clone(tc.tried)
 		m, ok := nextFallback(tc.purpose, tc.current, roleProduce, nil, nil, tc.tried)
@@ -1075,11 +1104,25 @@ func TestTierFallbacksAndAliases(t *testing.T) {
 	}
 }
 
-func TestModelsCanonicalListing(t *testing.T) {
-	for _, m := range catalog {
-		t.Setenv(modelVar(m), "")
+func TestCatalogFallbackCapabilityBounds(t *testing.T) {
+	for purpose, chain := range chains {
+		for _, key := range chain {
+			switch key {
+			case "codex-top-h", "codex-top-m", "claude-top-h", "claude-top-m":
+				t.Errorf("%s can automatically select frontier key %s", purpose, key)
+			case "claude-low-m":
+				t.Errorf("%s can automatically select legacy Haiku key %s", purpose, key)
+			case "claude-low-h":
+				if purpose != "explore" && purpose != "extract" && purpose != "web" {
+					t.Errorf("%s can automatically select read-oriented key %s", purpose, key)
+				}
+			}
+		}
 	}
-	t.Setenv("CODEX_MEDIUM_H", "")
+}
+
+func TestModelsCanonicalListing(t *testing.T) {
+	cleanModelEnv(t)
 	var out, errout bytes.Buffer
 	if code := run([]string{"models"}, strings.NewReader(""), &out, &errout); code != 0 {
 		t.Fatalf("models: %d %s", code, errout.String())
@@ -1097,7 +1140,7 @@ func TestModelsCanonicalListing(t *testing.T) {
 			}
 		}
 	}
-	if rows != 7 || !strings.Contains(out.String(), "CODEX_LOW_H takes precedence over CODEX_MEDIUM_H") {
+	if rows != len(catalog) || !strings.Contains(out.String(), "CODEX_LOW_H takes precedence over CODEX_MEDIUM_H") {
 		t.Fatalf("listing: %s", out.String())
 	}
 }

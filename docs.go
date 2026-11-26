@@ -14,10 +14,10 @@ const modelsEnd = "<!-- orch:models:end -->"
 var generatedModelDocs = []string{"README.md", "docs/setup.md", "skill/references/design.md", "constitution/orch-block.md"}
 
 func tierSummary() string {
-	var tiers []string
+	tiers := map[string][]string{}
 	for _, m := range catalog {
-		if m.Family == familyOpenAI && (len(tiers) == 0 || tiers[len(tiers)-1] != m.Tier) {
-			tiers = append(tiers, m.Tier)
+		if !slices.Contains(tiers[m.Family], m.Tier) {
+			tiers[m.Family] = append(tiers[m.Family], m.Tier)
 		}
 	}
 	var aliases []string
@@ -33,7 +33,8 @@ func tierSummary() string {
 			aliases = append(aliases, alias+" -> "+target.Key)
 		}
 	}
-	text := "OpenAI tiers: " + strings.Join(tiers, " < ") + " (independent of effort)."
+	text := fmt.Sprintf("OpenAI tiers (%s) and Anthropic tiers (%s) rank model capability independently of effort.",
+		strings.Join(tiers[familyOpenAI], " < "), strings.Join(tiers[familyAnthropic], " < "))
 	if len(aliases) > 0 {
 		text += " Deprecated alias: " + strings.Join(aliases, ", ") + "."
 	}
@@ -48,11 +49,18 @@ func modelMarkdown() string {
 	var b strings.Builder
 	b.WriteString("| Key | CLI | Family | Tier | Default model | Effort | Model variable |\n|---|---|---|---|---|---|---|\n")
 	for _, m := range catalog {
-		effort := m.Effort
+		id, effort := m.Default, m.Effort
+		if m.Kind == "claude" {
+			cliID, suffix := claudeModelArgs(id)
+			id = cliID
+			if effort == "" {
+				effort = suffix
+			}
+		}
 		if effort == "" {
 			effort = "—"
 		}
-		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | `%s` | %s | `%s` |\n", m.Key, m.Kind, m.Family, m.Tier, m.Default, effort, modelVar(m))
+		fmt.Fprintf(&b, "| `%s` | %s | %s | %s | `%s` | %s | `%s` |\n", m.Key, m.Kind, m.Family, m.Tier, id, effort, modelVar(m))
 	}
 	fmt.Fprintf(&b, "\n%s\n\nDefaults are generated from `models.yaml`. Override shared model ids in `~/.orch/models.yaml` (or `ORCH_MODELS_FILE`), for example `models: {sol: new-model-id}` updates both Sol keys. An overlay may also set per-key effort with `keys: [{key: codex-high-l, effort: low}]`; other fields are rejected. Per-key environment variables override overlay model ids. `orch models` shows resolved ids and their source.\n", tierSummary())
 	return b.String()

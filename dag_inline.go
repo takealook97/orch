@@ -81,17 +81,25 @@ func startInline(runID string, d Dag, st *dagState, n *DagNode, budget time.Dura
 		// Capacity exhaustion moves to the next key of the purpose chain that still passes
 		// the lane rules, as a pane worker's fallback would.
 		tried := []string{m.Key}
-		for {
+		for replacements := 0; ; replacements++ {
 			res := runInlineAsk(t, n.Name, result)
-			if !res.quota || purpose == "" || time.Until(deadline) <= 0 {
+			if res.stop == providerAvailable {
 				done <- res.inlineResult
 				return
 			}
-			if res.sameKindSpent {
+			if frontierKey(t.Key) {
+				res.status, res.detail = "blocked", errFrontierFallback.Error()
+				done <- res.inlineResult
+				return
+			}
+			if purpose == "" || time.Until(deadline) <= 0 || replacements+1 >= maxFallbacks {
+				done <- res.inlineResult
+				return
+			}
+			if res.stop == providerSpent {
 				tried = withoutKind(purpose, inlineRanKind(t.Key, m.Kind), tried)
 			}
-			skip := tried
-			next, ok := nextFallback(purpose, t.Key, n.Role, authors, critics, skip)
+			next, ok := selectFallback(purpose, t.Key, n.Role, authors, critics, tried, true)
 			if !ok {
 				done <- res.inlineResult
 				return
@@ -101,6 +109,12 @@ func startInline(runID string, d Dag, st *dagState, n *DagNode, budget time.Dura
 			if err != nil {
 				done <- inlineResult{node: n.Name, status: "failed", detail: "fallback: " + err.Error(), worker: t.ID}
 				return
+			}
+			if err := withRun(r.ID, func(x *Run) error {
+				x.event("inline fallback %s: %s(%s) → %s(%s): provider stop %d", n.Name, t.ID, t.Key, nt.ID, nt.Key, res.stop)
+				return nil
+			}); err != nil {
+				fmt.Fprintln(os.Stderr, "orch: warning: record inline fallback:", err)
 			}
 			t = nt
 		}
@@ -142,8 +156,8 @@ func inlineLane(r *Run, d Dag, st *dagState, n *DagNode, m Model) (authors, crit
 		}
 		for _, rv := range o.Reviews {
 			if slices.Contains(n.Reviews, rv) {
-				if om, err := modelByKey(o.Model); err == nil && !slices.Contains(critics, om.Family) {
-					critics = append(critics, om.Family)
+				if fam := inlineCriticFamily(r.ID, o.Model, st.Nodes[o.Name].Worker); fam != "" && !slices.Contains(critics, fam) {
+					critics = append(critics, fam)
 				}
 			}
 		}
@@ -192,12 +206,10 @@ func runGate(r *Run, n DagNode, result string, budget time.Duration) inlineResul
 	return inlineResult{node: n.Name, status: "done", detail: detail, worker: "run"}
 }
 
-// askResult is a finished pane: false task; quota marks a capacity failure worth a fallback.
+// askResult is a finished pane: false task with its confirmed provider stop, if any.
 type askResult struct {
 	inlineResult
-	quota bool
-	// sameKindSpent: the cr wrapper reported every account of this CLI exhausted.
-	sameKindSpent bool
+	stop providerStop
 }
 
 // runInlineAsk runs a pane: false node's task and stores its answer as the result file.
@@ -205,7 +217,8 @@ func runInlineAsk(t *Task, node, result string) askResult {
 	end := func(status, detail string) askResult {
 		return askResult{inlineResult: inlineResult{node: node, status: status, detail: detail, worker: t.ID}}
 	}
-	if err := runTask(t); err != nil {
+	var stop providerStop
+	if err := runTaskWithProviderStop(t, &stop); err != nil {
 		return end("failed", fmt.Sprintf("%s: %v", t.ID, err))
 	}
 	if t.Note == "interrupted" {
@@ -215,10 +228,7 @@ func runInlineAsk(t *Task, node, result string) askResult {
 	}
 	if t.Status != "done" {
 		r := end("failed", fmt.Sprintf("%s (%s) ended %s (exit %d)", t.ID, t.Key, t.Status, t.ExitCode))
-		if out, err := os.ReadFile(filepath.Join(t.Dir, "output.log")); err == nil && (quotaText(string(out)) || capacityText(string(out))) {
-			r.quota = true
-			r.sameKindSpent = crExhausted(string(out))
-		}
+		r.stop = stop
 		return r
 	}
 	answer, err := os.ReadFile(t.AnswerPath)
@@ -239,4 +249,20 @@ func inlinePrompt(r *Run, n *DagNode, body string) string {
 	return fmt.Sprintf("This DAG node runs without a pane and with read-only tools. Do not write any file. "+
 		"Your final message is saved verbatim as the result file %s, so give the full result in the format the "+
 		"contract asks for and end it with the status: line.%s\n\n%s", r.resultPath(n.Name), promptReferences(r, n.Name, n.Role), body)
+}
+
+// inlineCriticFamily is the family of the key a completed inline critic actually ran on
+// (a capacity fallback may have moved it), or the declared key's family if the task is
+// unreadable.
+func inlineCriticFamily(runID, declared, taskID string) string {
+	key := declared
+	if taskID != "" {
+		if t, err := readTask(runID, taskID); err == nil && t.Key != "" {
+			key = t.Key
+		}
+	}
+	if m, err := modelByKey(key); err == nil {
+		return m.Family
+	}
+	return ""
 }

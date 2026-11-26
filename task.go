@@ -477,6 +477,17 @@ func parseAnswer(kind string, raw []byte) (string, *Usage) {
 // A zero process exit is not proof of provider success. In particular, agy can
 // emit SUCCESS with an empty response and denied_actions after permission denial.
 func providerFailure(raw []byte, answer string) string {
+	if structuredDenied(raw) {
+		return "provider denied required actions; inspect output.log and resolve the specific permission before retrying"
+	}
+	if strings.TrimSpace(answer) == "" {
+		return "provider returned an empty response; inspect output.log before retrying"
+	}
+	return ""
+}
+
+// structuredDenied reports a nonempty denied_actions field in any JSON event.
+func structuredDenied(raw []byte) bool {
 	denied := false
 	var visit func(any)
 	visit = func(v any) {
@@ -507,13 +518,7 @@ func providerFailure(raw []byte, answer string) string {
 			}
 		}
 	}
-	if denied {
-		return "provider denied required actions; inspect output.log and resolve the specific permission before retrying"
-	}
-	if strings.TrimSpace(answer) == "" {
-		return "provider returned an empty response; inspect output.log before retrying"
-	}
-	return ""
+	return denied
 }
 func capText(s string, n int, path string) (string, bool) {
 	r := []rune(s)
@@ -625,7 +630,9 @@ func netTaskDiff(root, base string, changed, newFiles []string, extra ...string)
 	}
 	return buf.Bytes()
 }
-func runTask(t *Task) (retErr error) {
+func runTask(t *Task) error { return runTaskWithProviderStop(t, nil) }
+
+func runTaskWithProviderStop(t *Task, stop *providerStop) (retErr error) {
 	start := time.Now()
 	cacheKey, _ := os.ReadFile(filepath.Join(t.Dir, "ask-cache-key"))
 	stopBeat := heartbeat(t)
@@ -707,6 +714,11 @@ func runTask(t *Task) (retErr error) {
 	if providerErr != "" {
 		t.Note = providerErr
 	}
+	recoverableStop := false
+	if stop != nil && !res.Timed && t.BlockRetries == 0 {
+		*stop = taskProviderStop(raw, t.Note, res.Code == 0)
+		recoverableStop = *stop != providerAvailable
+	}
 	testTimed := false
 	if t.Kind == "do" {
 		if e := captureTaskChanges(t); e != nil {
@@ -737,7 +749,7 @@ func runTask(t *Task) (retErr error) {
 	switch {
 	case res.Timed || testTimed:
 		t.Status = "timeout"
-	case res.Code != 0 || providerErr != "" || len(t.ScopeViolations) > 0 || t.Test != nil && t.Test.ExitCode != 0:
+	case res.Code != 0 || providerErr != "" || recoverableStop || len(t.ScopeViolations) > 0 || t.Test != nil && t.Test.ExitCode != 0:
 		t.Status = "failed"
 	default:
 		t.Status = "done"
@@ -914,7 +926,7 @@ func taskReport(t *Task, asJSON bool) string {
 		fmt.Fprintf(&b, "capacity retries: %d/%d\n", t.CapacityRetries, capacityMaxRetries())
 	}
 	if t.BlockRetries > 0 {
-		fmt.Fprintf(&b, "content-blocked retries: %d/%d (Codex cyber_policy; a non-Codex key avoids it)\n", t.BlockRetries, blockMaxRetries())
+		fmt.Fprintf(&b, "content-blocked retries: %d/%d (Codex cyber_policy; terminal, the Head or user decides)\n", t.BlockRetries, blockMaxRetries())
 	}
 	if t.Note != "" {
 		fmt.Fprintf(&b, "note: %s\n", t.Note)

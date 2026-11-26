@@ -71,7 +71,7 @@ const claudeTrustChoice = "Yes, I trust"
 var quotaMarkers = []string{
 	"you've hit your usage limit", "you have hit your usage limit", "usage limit reached",
 	"you've hit your limit", "you are out of usage", "quota exceeded", "rate limit exceeded",
-	"resource_exhausted", "resource has been exhausted", "credit balance is too low",
+	"rate_limit_error", "resource_exhausted", "resource has been exhausted", "credit balance is too low",
 }
 
 // crExhaustedMarkers are the cr wrapper's own lines: every account of that CLI is spent,
@@ -81,23 +81,38 @@ var crExhaustedMarkers = []string{"cr: all codex accounts reached capacity", "cr
 // screenTailLines is how many non-empty lines at the bottom of a screen count as current.
 const screenTailLines = 12
 
-// tailLines returns the last screenTailLines non-empty lines that are not tool output.
-// Tool output is a line starting with │ or └, plus the indented lines that follow one or
-// follow a "• Ran" header, until a line starts at column zero again.
+// tailLines returns the last screenTailLines non-empty lines that are not tool output or
+// quotation. Tool output is a line starting with │ or └, plus the indented lines that follow
+// one or follow a "• Ran" header, until a line starts at column zero again. A Markdown code
+// fence hides everything up to its closing fence, even when it opened above the window.
 func tailLines(s string) []string {
 	var window []string
+	var fenced []bool
+	inFence := false
 	for _, raw := range strings.Split(s, "\n") {
-		if line := strings.TrimRight(raw, " \t\r"); strings.TrimSpace(line) != "" {
-			window = append(window, line)
+		line := strings.TrimRight(raw, " \t\r")
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" {
+			continue
+		}
+		fence := strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~")
+		window = append(window, line)
+		fenced = append(fenced, inFence || fence)
+		if fence {
+			inFence = !inFence
 		}
 	}
 	if len(window) > screenTailLines {
 		window = window[len(window)-screenTailLines:]
+		fenced = fenced[len(fenced)-screenTailLines:]
 	}
 	var kept []string
 	// The tool block may have started above the window: leading indented lines belong to it.
 	inTool := len(window) > 0 && (window[0][0] == ' ' || window[0][0] == '\t')
-	for _, line := range window {
+	for i, line := range window {
+		if fenced[i] {
+			continue
+		}
 		trimmed := strings.TrimSpace(line)
 		indented := line[0] == ' ' || line[0] == '\t'
 		switch {
@@ -130,7 +145,23 @@ func containsMarker(lines []string, markers []string) bool {
 
 func quotaText(s string) bool {
 	lines := tailLines(s)
-	return containsMarker(lines, quotaMarkers) || containsMarker(lines, crExhaustedMarkers)
+	return containsMarker(lines, quotaMarkers) || containsMarker(lines, crExhaustedMarkers) || anyGeminiQuota(lines)
+}
+
+// geminiQuotaBanner matches Gemini's own banner ("⚠ Individual quota reached. Please
+// upgrade ...") only at the start of a line, so quoted or tool prose cannot trigger it.
+func geminiQuotaBanner(line string) bool {
+	line = strings.ToLower(strings.TrimLeft(line, " \t⚠\uFE0F■●✕⏺"))
+	return strings.HasPrefix(line, "individual quota reached")
+}
+
+func anyGeminiQuota(lines []string) bool {
+	for _, l := range lines {
+		if geminiQuotaBanner(l) {
+			return true
+		}
+	}
+	return false
 }
 
 // crExhausted reports the cr wrapper's all-accounts-spent lines in the current tail.
@@ -141,11 +172,99 @@ func promptMarker(name string) string { return "[orch worker " + name + "]" }
 
 // capacityText deliberately ignores old errors above the visible tail.
 var capacityMarkers = []string{
-	"selected model is at capacity", "model is at capacity", "please try a different model",
+	"selected model is at capacity", "model is at capacity",
 	"overloaded_error", "server is overloaded", "model is currently overloaded",
 }
 
 func capacityText(s string) bool { return containsMarker(tailLines(s), capacityMarkers) }
+
+type providerStop uint8
+
+const (
+	providerAvailable providerStop = iota
+	providerCapacity
+	providerQuota
+	providerSpent
+)
+
+var denialMarkers = []string{
+	"permission denied", "permission_denied", "denied required actions", "access denied",
+	"unauthorized", "authentication failed", "approval required", "policy violation",
+	"policy_violation", "safety policy", "content policy", "safety block", "content blocked",
+	"content_filter", "responsible_ai_policy_violation", "refusal",
+}
+
+func capacityRecoveryDenied(lines []string) bool {
+	return containsMarker(lines, blockMarkers) || containsMarker(lines, denialMarkers)
+}
+
+// screenDenial reports a provider permission or policy error the pane shows as an error
+// line (a line that starts with a denial marker, or an "Error:"/"API Error:" line naming
+// one), so answer prose or a prompt quoting the words does not stop the worker.
+func screenDenial(text string) bool {
+	for _, line := range tailLines(text) {
+		low := strings.ToLower(strings.TrimSpace(strings.TrimLeft(strings.TrimSpace(line), "■●✕⏺")))
+		errorLine := false
+		for _, prefix := range []string{"api error:", "error:"} {
+			if strings.HasPrefix(low, prefix) {
+				low, errorLine = strings.TrimSpace(strings.TrimPrefix(low, prefix)), true
+			}
+		}
+		for _, marker := range denialMarkers {
+			if strings.HasPrefix(low, marker) || errorLine && strings.Contains(low, marker) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+const screenDenialAlert = "the provider denied a required permission or policy; resolve it before resuming"
+
+func capacityProviderStop(lines []string) providerStop {
+	switch {
+	case capacityRecoveryDenied(lines):
+		return providerAvailable
+	case containsMarker(lines, crExhaustedMarkers):
+		return providerSpent
+	case containsMarker(lines, quotaMarkers), anyGeminiQuota(lines):
+		return providerQuota
+	case containsMarker(lines, capacityMarkers):
+		return providerCapacity
+	}
+	return providerAvailable
+}
+
+// screenProviderErrors excludes ordinary answer prose and quoted diagnostics.
+func screenProviderErrors(text string) []string {
+	var errors []string
+	for _, line := range tailLines(text) {
+		if anchoredProviderError(line) {
+			errors = append(errors, strings.TrimSpace(strings.TrimLeft(line, "■●✕⏺")))
+		}
+	}
+	return errors
+}
+
+// anchoredProviderError accepts a vendor message only when it starts with a known marker
+// (or is an "API Error:"/cr line or the Gemini banner), so prose that mentions one does not.
+func anchoredProviderError(line string) bool {
+	line = strings.TrimSpace(strings.TrimLeft(line, "■●✕⏺"))
+	low := strings.ToLower(line)
+	if geminiQuotaBanner(line) || strings.HasPrefix(low, "api error:") || strings.HasPrefix(low, "cr:") {
+		return true
+	}
+	low = strings.TrimSpace(strings.TrimPrefix(low, "error:"))
+	for _, markers := range [][]string{quotaMarkers, capacityMarkers} {
+		for _, marker := range markers {
+			if low == marker || strings.HasPrefix(low, marker+".") || strings.HasPrefix(low, marker+":") ||
+				strings.HasPrefix(low, marker+" · ") {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // capacityDelay is swappable by tests without shortening production backoffs.
 var capacityDelay = func(n int) time.Duration {
@@ -195,28 +314,10 @@ var blockDelay = func(n int) time.Duration {
 }
 
 func blockBackoff(n int) time.Duration { return blockDelay(n) }
-func blockMaxRetries() int {
-	if n, err := strconv.Atoi(envOrch("BLOCK_RETRIES")); err == nil && n >= 0 {
-		return n
-	}
-	return 4
-}
 
-// blockContinues rephrase the continuation on each retry: the stop message itself suggests
-// rephrasing, and none of them may repeat words that the classifier keys on.
-var blockContinues = []string{
-	"Continue the contract from the next unfinished step; do not redo finished steps.",
-	"Please keep going with the remaining steps of the contract.",
-	"Resume the remaining work in the contract, then write the result file.",
-	"Proceed with the next pending item of the contract.",
-}
-
-func blockResumeText(name string, n int) string {
-	if n < 0 {
-		n = 0
-	}
-	return promptMarker(name) + " " + blockContinues[n%len(blockContinues)]
-}
+// A cyber_policy stop is a provider safety decision, not a capacity incident: orch
+// never resumes, rephrases or forwards it on its own. The Head or user decides.
+func blockMaxRetries() int { return 0 }
 
 // idleNudges caps how often a worker that stopped without a result is told to go on.
 func idleNudges() int {

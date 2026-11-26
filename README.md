@@ -105,16 +105,23 @@ Normal and review results and compact ask/do replies report the local container 
 | `codex-medium-m` | codex | openai | Terra | `gpt-6.1-terra` | medium | `CODEX_MEDIUM_M` |
 | `codex-high-l` | codex | openai | Sol | `gpt-6.2-sol` | low | `CODEX_HIGH_L` |
 | `codex-high-m` | codex | openai | Sol | `gpt-6.2-sol` | medium | `CODEX_HIGH_M` |
-| `claude-high-m` | claude | anthropic | Opus | `opus-5.5-medium` | — | `CLAUDE_HIGH_M` |
-| `claude-medium-m` | claude | anthropic | Sonnet | `sonnet-5.5-medium` | — | `CLAUDE_MEDIUM_M` |
+| `codex-top-h` | codex | openai | Astra | `gpt-6.2-astra` | high | `CODEX_TOP_H` |
+| `codex-top-m` | codex | openai | Astra | `gpt-6.2-astra` | medium | `CODEX_TOP_M` |
+| `claude-low-h` | claude | anthropic | Haiku | `claude-haiku-5-5` | high | `CLAUDE_LOW_H` |
+| `claude-low-m` | claude | anthropic | Haiku | `claude-haiku-5-5` | medium | `CLAUDE_LOW_M` |
+| `claude-medium-m` | claude | anthropic | Sonnet | `claude-sonnet-5-5` | medium | `CLAUDE_MEDIUM_M` |
+| `claude-high-l` | claude | anthropic | Opus | `claude-opus-5-5` | low | `CLAUDE_HIGH_L` |
+| `claude-high-m` | claude | anthropic | Opus | `claude-opus-5-5` | medium | `CLAUDE_HIGH_M` |
+| `claude-top-h` | claude | anthropic | Fable | `claude-fable-5-2` | high | `CLAUDE_TOP_H` |
+| `claude-top-m` | claude | anthropic | Fable | `claude-fable-5-2` | medium | `CLAUDE_TOP_M` |
 | `gemini-medium-m` | agy | google | Gemini | `gemini-3.8-flash-medium` | — | `GEMINI_MEDIUM_M` |
 
-OpenAI tiers: Luna < Terra < Sol (independent of effort). Deprecated alias: codex-medium-h -> codex-low-h. CODEX_LOW_H takes precedence over CODEX_MEDIUM_H.
+OpenAI tiers (Luna < Terra < Sol < Astra) and Anthropic tiers (Haiku < Sonnet < Opus < Fable) rank model capability independently of effort. Deprecated alias: codex-medium-h -> codex-low-h. CODEX_LOW_H takes precedence over CODEX_MEDIUM_H.
 
 Defaults are generated from `models.yaml`. Override shared model ids in `~/.orch/models.yaml` (or `ORCH_MODELS_FILE`), for example `models: {sol: new-model-id}` updates both Sol keys. An overlay may also set per-key effort with `keys: [{key: codex-high-l, effort: low}]`; other fields are rejected. Per-key environment variables override overlay model ids. `orch models` shows resolved ids and their source.
 <!-- orch:models:end -->
 
-Use Luna for broad cheap lookup and extraction, Terra for constrained writing and scoped code fixes, and Sol for larger planned implementation and general debugging. Screen work is a candidate Terra role, not benchmark-proven superiority. Creative writing and deep document work keep the Sonnet/Opus defaults; Gemini remains the independent neutral-review default.
+Choose Luna or Haiku high (`claude-low-h`) for qualified lookup and extraction. Choose Terra or Sonnet for qualified scoped fixes and writing. The cost gate starts at Sol and Opus. Prefer Opus low (`claude-high-l`), with Sol low (`codex-high-l`) as the alternate, when the plan specifies expected behavior, affected interfaces or files, and the acceptance check. This preference holds whatever the Head vendor; the worker's actual author family picks the critical reviewer: Claude-authored work gets Sol low (`codex-high-l`), or Sol medium (`codex-high-m`) for a named deeper review, and Codex-authored work gets an independent Claude reviewer. Use qualified Terra or Sonnet for narrow fixes. Return plan gaps to the Head and select higher effort only for a named unresolved reasoning need. Diagnose a first ordinary test failure at the selected effort. Select Astra or Fable explicitly when the contract warrants a frontier model. Use medium (`codex-top-m` or `claude-top-m`) for bounded reasoning and high (`codex-top-h` or `claude-top-h`) for substantial ambiguity or deep reasoning. Gemini remains the independent neutral-review default. Direct `orch ask` and `orch do` keep their selected key. After account or session recovery, pane and inline DAG fallback can select an eligible purpose-chain peer for confirmed provider exhaustion. Replacing a frontier model requires an explicitly authorized key.
 
 ## Development
 

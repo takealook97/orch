@@ -8,17 +8,18 @@ stages:
     purpose: extract
     notes: Repro command, logs, root-cause candidates. Use codex-high-m if candidates are entangled. Use claude-high-m(synthesis) if evidence conflicts
   produce:
-    model: codex-high-m
-    purpose: impl
-    notes: Tiny one-file known fixes may explicitly use codex-medium-m with purpose mech-impl; larger complete plans use codex-high-l
-    escalate_to: claude-high-m
-    escalate_when: ["failed_once", "multi_layer_cause", "flaky_repro"]
+    model: claude-high-l
+    purpose: mech-impl
+    notes: >-
+      State expected behavior, affected interfaces or files, and the acceptance check in the contract.
+      Owner preference: claude-high-l (Opus low) for a complete plan, codex-high-l (Sol low) as the documented alternate; qualified Sonnet (or Terra) suits very narrow fixes. The worker's actual family decides the critical reviewer: Claude-authored -> codex-high-l (codex-high-m for a named deeper review), Codex-authored -> independent Claude.
+      Return plan gaps to the Head. Diagnose an ordinary test failure at the selected effort. Use a higher-effort key explicitly only for a named unresolved reasoning need.
   verify:
     start: per_shard
     lanes:
       mechanical: { run: true, model: codex-low-h, required: true }
-      critical: { model: other_family(author), pane: false, required: true }
-      adversarial: { model: "other_family(author, critical)", when: "mode == full+" }
+      critical: { model: other_family(author), pane: true, required: true }
+      adversarial: { model: "other_family(author, critical)", pane: true, when: "mode == full+" }
   integrate:
     owner: head
 retry_limit: 2

@@ -523,8 +523,9 @@ func probeModels(selection string, out io.Writer) error {
 	}
 	// Resolve the entire selection before making any live calls.
 	type resolved struct {
-		model      Model
-		id, source string
+		model            Model
+		source           string
+		cliModel, effort string
 	}
 	var models []resolved
 	seen := map[string]bool{}
@@ -537,11 +538,27 @@ func probeModels(selection string, out io.Writer) error {
 			continue
 		}
 		seen[m.Key] = true
-		m, id, source, err := freezeModel(m)
+		m, _, source, err := freezeModel(m)
 		if err != nil {
 			return err
 		}
-		models = append(models, resolved{m, id, source})
+		args, err := modelArgs(m)
+		if err != nil {
+			return err
+		}
+		effort := ""
+		for i := 2; i+1 < len(args); i += 2 {
+			switch args[i] {
+			case "--effort":
+				effort = args[i+1]
+			case "-c":
+				const prefix = "model_reasoning_effort="
+				if strings.HasPrefix(args[i+1], prefix) {
+					effort = strings.Trim(strings.TrimPrefix(args[i+1], prefix), `"`)
+				}
+			}
+		}
+		models = append(models, resolved{m, source, args[1], effort})
 	}
 	dir, err := os.MkdirTemp("", "orch-probe-models-steps-")
 	if err != nil {
@@ -560,7 +577,7 @@ func probeModels(selection string, out io.Writer) error {
 			status = "fail"
 			failures++
 		}
-		fmt.Fprintf(out, "%s model=%s source=%s cli=%q %s", m.Key, item.id, item.source, version, status)
+		fmt.Fprintf(out, "%s model=%s source=%s effort=%s cli=%q %s", m.Key, item.cliModel, item.source, item.effort, version, status)
 		if len(problems) > 0 {
 			fmt.Fprintf(out, " error=%q", probeExcerpt(strings.Join(problems, "; ")))
 		}

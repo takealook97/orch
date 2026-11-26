@@ -146,16 +146,25 @@ func waitWorkers(runFlag string, names []string, timeout time.Duration, fallback
 			}
 			if readNow {
 				text, readErr := agentRead(workerAgent(w), 80)
+				if readErr == nil && screenDenial(text) {
+					saveTail(r, w, text)
+					outcomes = append(outcomes, waitOutcome{name, "blocked", screenDenialAlert})
+					continue
+				}
 				if readErr == nil && quotaText(text) {
 					saveTail(r, w, text)
 					if fallback {
-						nw, ferr := doFallbackFrom(runID, name, "quota exhausted", crExhausted(text))
+						nw, ferr := capacityFallback(runID, name, "quota exhausted", text, false)
 						if ferr == nil {
 							outcomes = append(outcomes, waitOutcome{name, "fallback:" + nw, "quota exhausted → " + nw})
 							still = append(still, nw)
 							continue
 						}
-						outcomes = append(outcomes, waitOutcome{name, "quota", ferr.Error()})
+						status := "quota"
+						if errors.Is(ferr, errFrontierFallback) {
+							status = "blocked"
+						}
+						outcomes = append(outcomes, waitOutcome{name, status, ferr.Error()})
 						continue
 					}
 					if err := setStatus(runID, name, "quota"); err != nil {
@@ -185,7 +194,7 @@ func waitWorkers(runFlag string, names []string, timeout time.Duration, fallback
 						delete(idleSince, name)
 					}
 					if exhausted {
-						out, nw, err := incidentExhausted(r, runID, w, inc, text, fallback)
+						out, nw, err := incidentExhausted(r, runID, w, inc, text, fallback, rolloutWaiting[name])
 						if err != nil {
 							return outcomes, err
 						}
@@ -250,20 +259,27 @@ func waitWorkers(runFlag string, names []string, timeout time.Duration, fallback
 
 // incidentExhausted ends a worker whose incident outlasted its retries: a fallback when
 // asked (nw is the replacement to keep waiting for), otherwise the incident status.
-func incidentExhausted(r *Run, runID string, w *Worker, inc incident, text string, fallback bool) (out waitOutcome, nw string, err error) {
+func incidentExhausted(r *Run, runID string, w *Worker, inc incident, text string, fallback, rollout bool) (out waitOutcome, nw string, err error) {
 	name := w.Name
 	if text != "" {
 		saveTail(r, w, text)
 	}
 	why := "model at capacity"
 	if inc.name == blockIncident.name {
-		why = "content blocked by Codex cyber_policy"
+		// A genuine safety stop is terminal: no automatic fallback or resume.
+		if err := setStatus(runID, name, inc.name); err != nil {
+			return out, "", err
+		}
+		return waitOutcome{name, inc.name, errSafetyStop.Error()}, "", nil
 	}
 	if fallback {
-		// A cyber_policy stop follows the request, not the account: leave Codex.
-		nw, ferr := doFallbackFrom(runID, name, why, inc.name == blockIncident.name && w.Kind == "codex")
+		// The caller already matched a current screen or authoritative rollout error.
+		nw, ferr := capacityFallback(runID, name, why, text, rollout)
 		if ferr == nil {
 			return waitOutcome{name, "fallback:" + nw, why + " → " + nw}, nw, nil
+		}
+		if errors.Is(ferr, errFrontierFallback) {
+			return waitOutcome{name, "blocked", ferr.Error()}, "", nil
 		}
 		if err := setStatus(runID, name, inc.name); err != nil {
 			return out, "", err
@@ -351,7 +367,10 @@ func saveTail(r *Run, w *Worker, text string) string {
 // doFallback replaces a failed worker: same key on another account when an account hook exists,
 // otherwise the next key of the purpose chain that still satisfies the lane constraints.
 func doFallback(runID, name, reason string) (string, error) {
-	return doFallbackFrom(runID, name, reason, blockedCodex(runID, name))
+	if blockedCodex(runID, name) || strings.Contains(reason, "cyber_policy") {
+		return "", fmt.Errorf("%s: %w", name, errSafetyStop)
+	}
+	return doFallbackFrom(runID, name, reason, false)
 }
 
 // blockedCodex reports a Codex worker that the cyber_policy stop has hit. That stop follows
@@ -368,6 +387,25 @@ func blockedCodex(runID, name string) bool {
 // doFallbackFrom with sameKindSpent skips account rotation and every key of the worker's
 // own CLI kind, because the cr wrapper reported all of that CLI's accounts exhausted.
 func doFallbackFrom(runID, name, reason string, sameKindSpent bool) (string, error) {
+	return replaceWorker(runID, name, reason, sameKindSpent, false)
+}
+
+func capacityFallback(runID, name, reason, text string, rollout bool) (string, error) {
+	if capacityRecoveryDenied(tailLines(text)) {
+		return "", errors.New("provider capacity fallback blocked by a policy or permission stop")
+	}
+	stop := taskProviderStop([]byte(text), "", false)
+	if !rollout && stop == providerAvailable {
+		return "", errors.New("could not confirm a provider quota or capacity stop")
+	}
+	return replaceWorker(runID, name, reason, stop == providerSpent, true)
+}
+
+var errSafetyStop = errors.New("content blocked by Codex cyber_policy; a provider safety stop is terminal, so orch does not resume, rephrase or fall back automatically; the Head or user decides the next step")
+
+var errFrontierFallback = errors.New("changing an explicitly selected frontier model requires an explicitly authorized replacement key")
+
+func replaceWorker(runID, name, reason string, sameKindSpent, confirmedCapacity bool) (string, error) {
 	r, err := loadRun(runID)
 	if err != nil {
 		return "", err
@@ -386,7 +424,10 @@ func doFallbackFrom(runID, name, reason string, sameKindSpent bool) (string, err
 		}
 		return "", fmt.Errorf("%s: reached the fallback limit (%d). report to the user", name, maxFallbacks)
 	}
-	authors, _ := familiesOf(r, w.Reviews)
+	authors, err := familiesOf(r, w.Reviews)
+	if err != nil {
+		return "", err
+	}
 	critics := criticsOf(r, w.Reviews)
 	key, account := "", fallbackAccount(w)
 	var exclude []string
@@ -406,11 +447,17 @@ func doFallbackFrom(runID, name, reason string, sameKindSpent bool) (string, err
 		exclude = nil // a new key starts with a fresh account history
 	}
 	if key == "" {
+		if frontierKey(canonicalModelKey(w.Key)) {
+			if err := setStatus(runID, name, "blocked"); err != nil {
+				return "", err
+			}
+			return "", fmt.Errorf("%s: %w", name, errFrontierFallback)
+		}
 		purpose := w.Purpose
 		if purpose == "" {
 			return "", fmt.Errorf("%s: purpose missing; cannot choose fallback chain", name)
 		}
-		m, ok := nextFallback(purpose, w.Key, w.Role, authors, critics, tried)
+		m, ok := selectFallback(purpose, w.Key, w.Role, authors, critics, tried, confirmedCapacity)
 		if !ok {
 			if err := setStatus(runID, name, "blocked"); err != nil {
 				return "", err

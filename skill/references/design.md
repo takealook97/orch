@@ -17,7 +17,7 @@ App layout reads the `herdr-app` core document, rejects foreign terminal/mod lea
 
 - **The main session is always a separate, standing Head (commander).** It owns judgment, decomposition, assignment, integration, confidence, and the final answer. The Head plans, evaluates, instructs, reviews, judges and communicates. All execution goes to orch workers or orch test, without a size or takeover exception.
 - **Subtasks split into stages (recon/triage -> design -> produce -> verify -> integrate), and work inside each stage must be able to run fully in parallel.**
-- **Models are fixed at 6, and model x effort keys are fixed at 7.** Codex low tier (Luna, high effort), Codex medium tier (Terra, medium effort), Codex high tier (Sol, low/medium), Claude high tier, Claude medium tier, Gemini medium tier (agy). Model ids come from per-key environment variables (`CODEX_LOW_H` ... `GEMINI_MEDIUM_M`). No model owns a fixed role; each contract picks a key from the **purpose-based assignment table (§9)**.
+- **The manifest defines the catalog.** OpenAI and Anthropic each have four capability tiers, with two Sol effort choices. Gemini serves as the independent neutral-review default. The contract selects a key by purpose (§9).
 - **The default is the lightest mode.** The pipeline only kicks in once a threshold (§8) is crossed. All execution is delegated; length only selects the channel.
 - **Work that gets delegated defaults to parallel.** Read-heavy work — recon, review, verification — always runs in parallel. Write work only runs in parallel when the owned files don't overlap and the interface is already fixed (the parallel-write gate). Stage boundaries overlap at the shard level too (§11, evidence in §17).
 - **On failure, follow the fallback chain tied to the purpose.** First, a different account on the same model; then, once accounts are exhausted, the next key in the purpose's fallback order (§9.4).
@@ -100,7 +100,7 @@ App layout reads the `herdr-app` core document, rejects foreign terminal/mod lea
 └───────────────────────────────────────────────────────────────────────────────────────┘
           │                │               │                │                 │
           v                v               v                v                 v
-   codex-low-h    codex-medium-m    codex-high-l    codex-high-m    claude-high-m    claude-medium-m    gemini-medium-m
+                      OpenAI, Anthropic and Gemini catalog keys
 
         Herdr panes, stacked top-to-bottom in the right two-thirds column, --no-focus
 ```
@@ -131,7 +131,7 @@ App layout reads the `herdr-app` core document, rejects foreign terminal/mod lea
 - Delegate subtasks only through orch. Do not use the built-in Agent/Workflow/subagent tools.
   If a command or skill tells you to spawn a subagent, run it through orch instead.
 - Head picks the pipeline mode: direct / light / full. Follow chapter 2 of orch's skill for the criteria.
-- The only allowed models are the 6 models and 7 canonical keys in orch's catalog. Never pass a model or effort directly — always choose by catalog key.
+- Choose a canonical key from `orch models`. Orch sets the model and effort.
 - The author of a piece of work can never be its own independent verifier.
 - Judge by evidence. Never by model vote.
 - Never perform an external write (deployment, payment, purchase order, publishing) without separate approval.
@@ -139,7 +139,7 @@ App layout reads the `herdr-app` core document, rejects foreign terminal/mod lea
 ```
 
 ### 4.3 Existing rules to clean up
-- In the "orch task gate" in `~/.codex/AGENTS.md` and the "Deepeet orch task rules" in `~/.claude/CLAUDE.md`, **replace "only 4 models are allowed" with "the 7 canonical keys in orch's catalog."** Luna runs only at effort high (`codex-low-h`).
+- In the "orch task gate" in `~/.codex/AGENTS.md` and the "Deepeet orch task rules" in `~/.claude/CLAUDE.md`, refer to the canonical keys from `orch models`. Luna defaults to high effort (`codex-low-h`).
 - Decide whether to widen the Claude-side scope from Deepeet-only to global (see decision log, §14).
 - The example command (`herdr pane split --current ...`) in the existing "Herdr autonomous operation" section conflicts with orch's skill rule "never split the main pane with `--current`." Replace it with `orch`.
 
@@ -166,7 +166,7 @@ App layout reads the `herdr-app` core document, rejects foreign terminal/mod lea
 | `orch resume --run <id>` | Reattach or clean up remaining panes from the state file (for resuming `/goal`) |
 | `orch gc` | Clean up panes that are recorded but have no owner, and old runs |
 
-### 5.3 Model catalog (fixed in code)
+### 5.3 Model catalog
 
 Each model x effort combination gets its own key. Head picks only by key.
 
@@ -174,9 +174,7 @@ Each model x effort combination gets its own key. Head picks only by key.
 Catalog: [README](../../README.md#model-catalog); defaults come from `models.yaml`; inspect resolved values with `orch models`.
 <!-- orch:models:end -->
 
-Use Luna for broad cheap lookup and extraction, Terra for constrained writing and scoped code fixes, and Sol for larger planned implementation and general debugging. Screen work is a candidate Terra role, not benchmark-proven superiority. Creative writing and deep document work keep the Sonnet/Opus defaults; Gemini remains the independent neutral-review default.
-
-**Claude high tier effort: medium or low only; never high.**
+Use qualified Luna and Haiku high for bounded reads, and qualified Terra and Sonnet for scoped fixes and writing. The cost gate starts at Sol and Opus. Prefer Opus low (`claude-high-l`), with Sol low (`codex-high-l`) as the alternate, when the plan specifies expected behavior, affected interfaces or files, and the acceptance check. This preference holds whatever the Head vendor; the worker's actual author family picks the critical reviewer: Claude-authored work gets Sol low (`codex-high-l`), or Sol medium (`codex-high-m`) for a named deeper review, and Codex-authored work gets an independent Claude reviewer. Use qualified Terra or Sonnet for narrow fixes. Return plan gaps to the Head and select higher effort only for a named unresolved reasoning need. Diagnose a first ordinary test failure at the selected effort. Select Astra or Fable explicitly when the contract warrants a frontier model. Use medium (`codex-top-m` or `claude-top-m`) for bounded reasoning and high (`codex-top-h` or `claude-top-h`) for substantial ambiguity or deep reasoning. Retries follow the purpose chain. Replacing either effort of Astra or Fable requires explicit authorization. Gemini remains the independent neutral-review default.
 
 - `codex-high-h` and `gemini-high-*`/`gemini-low-*` are not in the catalog. Grow it only by adding a new key when one is actually needed.
 - Common flags: Codex `--dangerously-bypass-approvals-and-sandbox` (+ conditional `--no-daemon`), Claude `--dangerously-skip-permissions`, agy `--dangerously-skip-permissions`. Reuse cr's `launchArgs()`.
@@ -433,10 +431,10 @@ All execution goes through orch workers or orch test, including tiny edits, buil
    - Technical difficulty: local, or does it cross multiple areas
    - Input shape: code and logs, or web/long documents/images
    - Cost of being wrong: how expensive is a mistake
-3. **Pick the cheapest key that satisfies the contract** — but don't stall on a hard task by retrying it repeatedly with a weak model. If the difficulty is visible up front, go straight to `claude-high-m`.
-4. **Effort is chosen separately from the model.** Luna runs only at effort high (`codex-low-h`) for exploration, bulk classification, and precise extraction. Even within the Codex high tier, implementation from a file-level plan gets `codex-high-l`, and one where the worker still has to choose the approach gets `codex-high-m` (decision D13).
+3. **Pick the cheapest key that satisfies the contract.** Luna, Haiku, Terra, and Sonnet may be selected freely when qualified. The cost gate starts at Sol and Opus. Use them for hard work when the difficulty is clear upfront. Select Astra or Fable explicitly for exceptional work whose complexity requires it.
+4. **Effort is chosen separately from the model.** Luna runs only at effort high (`codex-low-h`) for exploration, bulk classification, and precise extraction. A complete plan calls for `claude-high-l` (alternate `codex-high-l`). When choosing the approach requires additional reasoning, the Head resolves the question or explicitly selects medium effort for that question.
 5. **No model has a fixed title.** `gemini-medium-m` also takes recon or produce work when the purpose fits — it just can never be the **sole verifier.**
-6. Don't save `claude-high-m` for planning or arbitration only. Use it directly on hard implementation.
+6. Use `claude-high-m` explicitly when implementation calls for a named unresolved reasoning need.
 7. **The verification-family constraint (§9.3) outranks both assignment and fallback.**
 
 ### 9.2 Assignment table by purpose
@@ -469,14 +467,14 @@ The `Primary` is the default. `Conditional alternative` is used from the start w
 
 | Purpose | Primary | Conditional alternative | Reason |
 |---|---|---|---|
-| Scoped known fixes (including tiny one-file edits), constrained writing | `codex-medium-m` | Larger complete plan -> `codex-high-l` | mech-impl default |
-| Planned implementation: the contract fixes files, functions, and the acceptance test (features, bug fixes with a known cause, renames, boilerplate) | `codex-high-l` | Scope is a very narrow known fix -> `codex-medium-m` | The Head already made the judgment; default implementer |
+| Scoped known fixes (including tiny one-file edits), constrained writing | `codex-medium-m` | Qualified Sonnet → `claude-medium-m` | mech-impl default |
+| Planned implementation: the contract specifies expected behavior, affected interfaces or files, and the acceptance check (features, bug fixes with a known cause, renames, boilerplate) | `claude-high-l` (alternate `codex-high-l`) | Qualified Terra or Sonnet for very narrow known fixes | The Head already made the judgment |
 | Implementation where the worker still has to choose the approach or find the cause | `codex-high-m` | — | Judgment is left to the worker |
-| Hard implementation (concurrency, performance, security, complex state) | `claude-high-m` | — | Assign it from the start. Never try a weak model first |
-| Changes across multiple modules, large refactors | Head (design) + `claude-high-m` (core) + `codex-high-m`/`codex-high-l` per shard | — | Design decisions belong to the Head; core implementation goes to `claude-high-m`, mechanical shards run in parallel on the Codex high tier |
+| Implementation with a named unresolved technical question | `claude-high-m` | Head resolves the question and assigns the resulting plan at low effort | Choose the effort based on the question |
+| Changes across multiple modules, large refactors | Head (design) + `claude-high-l` (alternate `codex-high-l`) per planned shard | — | The Head resolves design questions before assigning shards |
 | Hard debugging (unstable repro, cause spans multiple layers) | `claude-high-m` | Repro is reliable and the cause is local -> `codex-high-m` | — |
 | Alternative implementation (for comparison) | `claude-medium-m` | If the primary implementation is Anthropic's -> `codex-high-m` | A different family |
-| Writing test code | `codex-high-m` | Scenario design is the focus -> `claude-medium-m` | — |
+| Writing test code from a plan | `claude-high-l` (alternate `codex-high-l`) | Scenario design is the focus → `claude-medium-m` | — |
 | Merging, conflict resolution, mechanical integration | `codex-high-l` | Conflicts are semantic -> `claude-high-m` | — |
 
 #### D. Produce: writing, analysis, other
@@ -497,7 +495,7 @@ The `Primary` is the default. `Conditional alternative` is used from the start w
 | Mechanical: rerun tests, builds, lint | no model (DAG `run` node or `orch test`); `codex-low-h` reads a failure | Environment setup is complex -> `codex-high-m` | Run it and record it exactly |
 | Mechanical: run repro scenarios, recompute | `codex-low-h` | — | — |
 | Mechanical: inspect rendered output, produced files | `gemini-medium-m` | — | Multimodal |
-| Critical: general code review | Author is OpenAI -> `claude-medium-m` (or `claude-high-m` if complex) · Anthropic -> `codex-high-l` (or `codex-high-m` if complex or full+) · Google -> `claude-medium-m` (or `claude-high-m` if complex) | — | A different family; QA defaults to the lightest key of the other family; escalate only on complexity, full+, or a missed defect |
+| Critical: general code review | Author is OpenAI -> `claude-medium-m` (or `claude-high-m` if complex) · Anthropic -> `codex-high-l` (or `codex-high-m` if complex or full+) · Google -> `claude-medium-m` (or `claude-high-m` if complex) | — | A different family; QA defaults to the least costly review-capable key of the other family; escalate only on complexity, full+, or a missed defect |
 | Critical: complex change or one crossing multiple areas | Author is OpenAI/Google -> `claude-high-m` · Anthropic -> `codex-high-m` | — | Depth + a different family |
 | Critical: confirm one narrow, explicit claim | `codex-high-l` (author isn't OpenAI) | Author is OpenAI -> `claude-medium-m` | — |
 | Critical: fact/source rebuttal (research) | `claude-high-m` | `claude-high-m` wrote the synthesis -> `codex-high-m` | — |
@@ -512,17 +510,21 @@ The `Primary` is the default. `Conditional alternative` is used from the start w
 | `codex-medium-m` | Scoped known fixes, constrained writing, mechanical extraction; candidate screen work | Larger planned implementation, ambiguous causes |
 | `codex-high-l` | Fully specified mechanical implementation, bulk repetitive edits | Ambiguous requirements, debugging |
 | `codex-high-m` | General implementation, debugging, integration, interface design, reviewing Anthropic's work | — |
+| `codex-top-m` / `codex-top-h` | Explicit choice for bounded reasoning / substantial ambiguity or deep technical reasoning | Routine fallback |
+| `claude-low-h` | Bounded read-only lookup, bulk classification, straightforward extraction | Critical or adversarial review |
+| `claude-medium-m` | Docs/writing, alternative implementation/design, reviewing OpenAI's work, scenario QA | Large-scale mechanical extraction |
+| `claude-high-l` | Fully specified mechanical implementation, bulk repetitive edits | Ambiguous requirements, debugging |
 | `claude-high-m` | Hard implementation and debugging, ambiguous design, evidence synthesis, deep review, adversarial verification | Simple exploration, bulk repetitive work |
-| `claude-medium-m` | Docs/writing, alternative implementation/design, reviewing OpenAI's work, scenario QA | Precise extraction |
+| `claude-top-m` / `claude-top-h` | Explicit choice for bounded reasoning / substantial ambiguity or deep reasoning | Routine fallback |
 | `gemini-medium-m` | Neutral verification, web/document/multimodal research, checking rendered output | Being the sole verifier, adversarial verification, hard implementation |
 
 ### 9.3 Verification-family constraint
-There are exactly three families: OpenAI (`codex-*`), Anthropic (`claude-high-m`, `claude-medium-m`), Google (`gemini-medium-m`).
+The three families are OpenAI (`codex-*`), Anthropic (`claude-*`), and Google (`gemini-medium-m`).
 - **Required**: the critical lane must be a different family from the author.
 - **Recommended**: the adversarial lane should differ from both the author and the critical reviewer.
 - If satisfying the recommended condition would force `gemini-medium-m` into the adversarial lane, **drop the recommended condition.** Assign a session that differs from the author but may share a family with the critical reviewer — depth matters more there than family diversity.
 - Never let the neutral lane's `gemini-medium-m` session double as another lane's `gemini-medium-m` session.
-- If the author spans multiple families (e.g., `claude-high-m` for the core, `codex-high-*` for shards), **judge author family per shard.**
+- If the author spans multiple families (e.g., `claude-high-l` for the core, `codex-high-l` for shards), **judge author family per shard.**
 
 ### 9.4 Fallback (tied to purpose)
 
@@ -533,7 +535,7 @@ There are exactly three families: OpenAI (`codex-*`), Anthropic (`claude-high-m`
 | **Capacity/usage exhaustion** | `quotaText()` pattern or rate-limit wording in the output | (1) Same key, **a different account** (cr registry order) -> once accounts are exhausted, (2) the next key in the fallback chain |
 | **Startup failure** | persistent `agent_not_ready`, expired login, CLI error | Retry once -> same key, different account -> fallback chain |
 | **No response / timeout** | `wait` times out, stuck on `unknown`/`blocked` | Check state with `agent read` -> extend once if still progressing, fallback chain if stalled |
-| **Quality failure** | result doesn't satisfy the contract, a confirmed defect repeats | **Escalate, don't fall back.** Move to a stronger model, not the next in the chain order (§10.5) |
+| **Quality failure** | result doesn't satisfy the contract, a confirmed defect repeats | Diagnose the quality gap and revise the instructions. Explicitly choose a stronger key when the evidence warrants it (§10.5) |
 
 - Switching accounts restarts the conversation. The contract must be self-contained (§7).
 - When falling back, **attach the previous worker's partial result and logs to the new contract's inputs.** Don't start from zero.
@@ -545,23 +547,23 @@ There are exactly three families: OpenAI (`codex-*`), Anthropic (`claude-high-m`
 
 | Purpose | Primary | Fallback 1 | Fallback 2 | Note |
 |---|---|---|---|---|
-| Broad exploration, bulk classification | `codex-low-h` | `codex-medium-m` | `gemini-medium-m` | Luna -> Terra -> Google |
-| Precise extraction, log/test analysis | `codex-low-h` | `codex-medium-m` | `codex-high-m` -> `claude-medium-m` | |
-| Web/document/multimodal research | `gemini-medium-m` | `claude-medium-m` | `claude-high-m` | |
+| Broad exploration, bulk classification | `codex-low-h` | `claude-low-h` | `codex-medium-m` → `gemini-medium-m` | |
+| Precise extraction, log/test analysis | `codex-low-h` | `claude-low-h` | `codex-medium-m` → `claude-medium-m` → `codex-high-m` | |
+| Web/document/multimodal research | `gemini-medium-m` | `claude-low-h` | `claude-medium-m` → `claude-high-m` | |
 | Evidence synthesis, hypothesis forming | `claude-high-m` | `codex-high-m` | `claude-medium-m` | |
-| Scoped/mechanical implementation | `codex-medium-m` | `codex-high-l` | `codex-high-m` -> `claude-medium-m` | Larger complete plans explicitly start at Sol low |
+| Scoped/mechanical implementation | `claude-medium-m` | `codex-medium-m` | `claude-high-l` → `codex-high-l` | Complete plans prefer either low-effort key. Capacity recovery can move between them in either direction |
 | General implementation, bug fixes | `codex-high-m` | `claude-high-m` | `claude-medium-m` | user-specified example |
 | Hard implementation, hard debugging | `claude-high-m` | `codex-high-m` | `claude-medium-m` | |
 | Alternative implementation/design | `claude-medium-m` | `codex-high-m` | `claude-high-m` | If falling back would defeat the point of "alternative" (a different family), prefer `codex-high-m` |
 | Docs/writing, research synthesis | `claude-medium-m` | `codex-high-m` | `claude-high-m` | |
 | Data analysis | `codex-high-m` | `claude-high-m` | `claude-medium-m` | |
 | Integration, merging | `codex-high-m` | `claude-high-m` | orch workers execute | |
-| Mechanical verification | `codex-low-h` | `codex-high-m` | `claude-medium-m` | the author's own session is forbidden |
-| Critical review | assignment table E | swap within the same **different family** (`claude-medium-m`<->`claude-high-m`, and `codex-high-l`<->`codex-high-m` rather than `codex-high-m`<->`claude-high-m`) | whatever's left in a family different from the author | **The family constraint wins.** Never fall back into the author's family |
+| Mechanical verification | `codex-low-h` | `claude-medium-m` | `codex-high-m` | the author's own session is forbidden |
+| Critical review | assignment table E | eligible candidates in the purpose chain | whatever's left in a family different from the author | **The family constraint wins.** Never fall back into the author's family |
 | Neutral verification | `gemini-medium-m` | `claude-medium-m` (or `codex-high-m` if the author is Anthropic) | any other different family | Keep the output format (the checklist). Mark it "gemini-medium-m substitute" in the report |
 | Adversarial verification | assignment table E | a session in a different family from both the author and the critical reviewer | — | Never fall back to `gemini-medium-m` |
 
-Legacy alias keys are normalized before fallback, including attempted-key records; caller records are not rewritten. Terra never falls back to Luna.
+Legacy alias keys are normalized before fallback, including attempted-key records; caller records are not rewritten. Terra never falls back to Luna. Haiku appears only in read-oriented chains. Astra and Fable require explicit selection at either effort. A confirmed capacity stop skips the same provider model across efforts.
 
 #### If the whole fallback chain is blocked
 - Mark that shard `blocked` and **keep the other shards moving.** Don't stop everything.
@@ -690,7 +692,7 @@ time ->
 recon        [codex-low-h:A][codex-low-h:logs][gemini-medium-m:docs]                ← start together
 design            [Head: fix the interface]                     ← waits only on recon A
 verify-prep       [gemini-medium-m: checklist template][codex-low-h: test scenarios]  ← alongside design
-produce                 [codex-high-m:1 wt1][codex-high-l:2 wt2][claude-high-m:3 wt3][claude-medium-m:docs]
+produce                 [codex-high-l:1 wt1][codex-high-l:2 wt2][claude-high-l:3 wt3][claude-medium-m:docs]
 verify                        [codex-low-h mech:1][claude-medium-m critical:1][gemini-medium-m neutral:1]  ← as soon as shard 1 finishes
                                     [codex-low-h mech:2][claude-medium-m critical:2][gemini-medium-m neutral:2]
                                          [codex-low-h mech:3][codex-high-m critical:3][gemini-medium-m neutral:3]
@@ -708,13 +710,13 @@ Playbooks live at `~/.orch/playbooks/<type>.yaml`. Head picks a type, adjusts it
 
 | Type | Default mode | Recon | Produce | Verify |
 |---|---|---|---|---|
-| Feature development | full | `codex-low-h` per area | `codex-high-m` (or `claude-high-m` if hard; mechanical shards go to `codex-high-l`) per worktree | mechanical `codex-low-h` + critical (different family) + neutral `gemini-medium-m` if user-facing output changed |
-| Bug fix | light -> full | `codex-low-h` (repro, logs, candidate causes) | `codex-high-m` (`claude-high-m` if the cause spans multiple layers) | mechanical (repro is gone + regression test) + critical |
-| Investigation/research | full | `gemini-medium-m` (broad) + `codex-low-h` (code, data) in parallel | `claude-medium-m` synthesizes | neutral `gemini-medium-m` (source cross-check, a different session) + critical `claude-high-m` (fact rebuttal) |
+| Feature development | full | `codex-low-h` per area | `claude-high-l` (alternate `codex-high-l`) per planned worktree | mechanical `codex-low-h` + critical (different family) + neutral `gemini-medium-m` if user-facing output changed |
+| Bug fix | light -> full | `codex-low-h` (repro, logs, candidate causes) | `claude-high-l` (alternate `codex-high-l`) once the cause and fix are specified | mechanical (repro is gone + regression test) + critical |
+| Investigation/research | full | `gemini-medium-m` (broad) + `codex-low-h` (code, data) in parallel | `claude-medium-m` synthesizes | neutral `gemini-medium-m` (source cross-check, a different session) + critical `codex-high-m` (fact rebuttal of the Claude synthesis) |
 | Documentation | light | `codex-low-h`/`gemini-medium-m` gather material | `claude-medium-m` | neutral `gemini-medium-m` + critical `codex-high-m` (facts, consistency) |
 | Analysis | full | `codex-low-h` (data extraction) | `codex-high-m`/`claude-high-m` | mechanical `codex-low-h` (recompute) + critical (different family) |
 | Image generation | light | `gemini-medium-m` (references, style analysis) | whichever CLI has generation tooling (D4) | neutral `gemini-medium-m` (requirements check) + critical `claude-medium-m` (visual quality) |
-| Refactoring | full | `codex-low-h` (impact scope) | `claude-high-m` (core) + `codex-high-l` per mechanical shard | mechanical (the repository's canonical affected check, once on the final tree; same behavior) + critical `claude-high-m` |
+| Refactoring | full | `codex-low-h` (impact scope) | `claude-high-l` (alternate `codex-high-l`) per planned shard | mechanical (the repository's canonical affected check, once on the final tree; same behavior) + critical from the other family of the actual author (`codex-high-l` for a Claude author) |
 | Design/architecture review | full | `codex-low-h` + `gemini-medium-m` | `claude-high-m` | critical `codex-high-m` + neutral `gemini-medium-m` if user-facing output changed |
 | Simple question, single-file edit | direct | — | Head | orch workers/test, if needed |
 
@@ -736,12 +738,12 @@ stages:
     when: "design ran && mode == full+"
     model: other_family(author)
     purpose: verify-critical
-    notes: "Author is the Head (spawn with --author-family head); default the lightest other-family key: Head Anthropic -> codex-high-l, Head OpenAI -> claude-medium-m; codex-high-m / claude-high-m only when the design is complex. 5-10 min pre-implementation challenge of decisions.md: missing requirements, conflicts with the existing system, needless abstraction, migration risk, rollback path. No code review."
+    notes: "Author is the Head (spawn with --author-family head). Default to codex-high-l for an Anthropic Head and claude-medium-m for an OpenAI Head. Use codex-high-m or claude-high-m for complex designs. Spend 5-10 minutes challenging decisions.md for missing requirements, conflicts with the existing system, needless abstraction, migration risk, and rollback gaps. Scope this lane to the design."
   produce:
     parallel: by_worktree
-    model: codex-high-m
-    escalate_to: claude-high-m
-    escalate_when: ["failed_once", "cross_cutting"]
+    model: claude-high-l
+    purpose: mech-impl
+    notes: Use Sol low as the alternate for complete plans. Return gaps to the Head.
   verify:
     start: per_shard          # start as soon as a shard finishes
     lanes:
@@ -803,7 +805,7 @@ retry_limit: 2
 | Stage | Content | Done when |
 |---|---|---|
 | P0 | Settle decisions D1-D10 | reflected in this document |
-| P1 | Minimal `orch models/spawn/prompt/wait/collect/close/status`. Catalog, account env, `ORCH_ROLE` injection, run directory | `make check` passes. spawn -> prompt -> collect -> close actually works for each of the seven canonical keys. spawn rejects a model outside the catalog and any spawn while `ORCH_ROLE=worker` |
+| P1 | Minimal `orch models/spawn/prompt/wait/collect/close/status`. Catalog, account env, `ORCH_ROLE` injection, run directory | `make check` passes. spawn -> prompt -> collect -> close actually works for each canonical key. spawn rejects a model outside the catalog and any spawn while `ORCH_ROLE=worker` |
 | P2 | Write the constitution block and apply it to all three files. Replace the existing "4 models" rule | Freshly started Claude, Codex, and agy sessions answer role-determination questions per the rule |
 | P3 | Claude hooks (block Agent/Workflow, block a worker from creating panes) | Head's Agent calls are blocked with a guidance message. A worker's `herdr pane split` is blocked |
 | P4 | Revise orch's skill (trim it to an operating manual, the 6-key assignment table, verification lanes, modes) and merge the copies | both paths point at the same file |

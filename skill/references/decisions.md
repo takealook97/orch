@@ -215,6 +215,8 @@ It runs before app placement in spawn, before the reload in `appSelectTab` (whic
 
 ## D25. Resume Codex cyber_policy stops and alert the Head about stalled workers (2026-11-07)
 
+> Superseded in part (2026-11-26): a cyber_policy stop is now terminal. orch no longer resumes, rephrases or falls back (automatic or manual `orch fallback`); the Head or user decides. Head alerts below still apply.
+
 Codex's cyber_policy classifier ends ordinary turns (refactors, tests, git push) with "This content can't be shown" or "This content was flagged for possible cybersecurity risk", logged as `codex_error_info: cyber_policy`. The pane then sits idle without a result, and the Head did not learn of it unless it was inside `orch wait`. The stop follows the request, not the account, so account rotation does not help.
 
 - **content-blocked incident**: the same run-locked reservation as capacity (D23) with its own counter (`block_retries`, `block_seen`). Backoff 15/30/60/120 seconds, 4 retries by default (`ORCH_BLOCK_RETRIES`). Each retry rephrases the continuation and never repeats security vocabulary. Quota keeps priority. One-off tasks resume their session the same way; a JSON `error` nested at any depth counts as the error event, because Codex nests it in `payload` and exits 0.

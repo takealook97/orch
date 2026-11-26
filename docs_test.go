@@ -20,6 +20,18 @@ func TestManifestMarkdown(t *testing.T) {
 	if !strings.Contains(got, "| Key |") || !strings.Contains(got, "`"+embeddedManifest.Models["sol"]+"`") || strings.Contains(got, "user-model") {
 		t.Fatalf("non-deterministic markdown: %s", got)
 	}
+	for _, want := range []string{
+		"Luna < Terra < Sol < Astra",
+		"Haiku < Sonnet < Opus < Fable",
+		"`claude-fable-5-2` | medium | `CLAUDE_TOP_M`",
+		"`claude-fable-5-2` | high | `CLAUDE_TOP_H`",
+		"`claude-haiku-5-5` | high | `CLAUDE_LOW_H`",
+		"`" + embeddedManifest.Models["astra"] + "` | high | `CODEX_TOP_H`",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("markdown omits %q", want)
+		}
+	}
 }
 func TestManifestDocsGeneration(t *testing.T) {
 	root := t.TempDir()

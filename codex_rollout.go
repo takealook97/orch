@@ -257,7 +257,7 @@ func errorIncident(msg string) (incident, bool) {
 	case containsMarker(line, quotaMarkers):
 	case containsMarker(line, blockMarkers):
 		return blockIncident, true
-	case containsMarker(line, capacityMarkers):
+	case capacityProviderStop(line) == providerCapacity:
 		return capacityIncident, true
 	}
 	return incident{}, false

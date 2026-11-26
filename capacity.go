@@ -25,7 +25,7 @@ var capacityIncident = incident{
 // blockIncident covers Codex's cyber_policy stop ("This content can't be shown").
 var blockIncident = incident{
 	name: "content-blocked", match: blockText, retries: blockMaxRetries, delay: blockBackoff,
-	text:  blockResumeText,
+	text:  func(string, int) string { return "" }, // terminal: never sent
 	state: func(w *Worker) (*int, *time.Time) { return &w.BlockRetries, &w.BlockSeen },
 }
 
@@ -36,7 +36,12 @@ func screenIncident(screen string) (incident, bool) {
 	if quotaText(screen) {
 		return incident{}, false
 	}
+	// A confirmed denial beats a capacity line shown beside it: no automatic resumption.
+	denied := capacityRecoveryDenied(tailLines(screen))
 	for _, inc := range incidents {
+		if denied && inc.name == capacityIncident.name {
+			continue
+		}
 		if inc.match(screen) {
 			return inc, true
 		}

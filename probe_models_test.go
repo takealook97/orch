@@ -49,7 +49,7 @@ func TestProbeModelsAllKeys(t *testing.T) {
 	})
 	var out, errs bytes.Buffer
 	code := run([]string{"doctor", "--probe-models"}, strings.NewReader(""), &out, &errs)
-	if code != 0 || calls != 14 || strings.Count(out.String(), "ok") != 7 || !strings.Contains(out.String(), "future-sol") || !strings.Contains(out.String(), "source=overlay") || !strings.Contains(out.String(), "test-version") {
+	if code != 0 || calls != 2*len(catalog) || strings.Count(out.String(), "ok") != len(catalog) || !strings.Contains(out.String(), "future-sol") || !strings.Contains(out.String(), "source=overlay") || !strings.Contains(out.String(), "test-version") {
 		t.Fatalf("code %d calls %d out %s err %s", code, calls, out.String(), errs.String())
 	}
 }
@@ -68,6 +68,45 @@ func TestProbeModelsSelection(t *testing.T) {
 	code := run([]string{"doctor", "--probe-models", "--keys", "codex-medium-h,codex-low-h"}, strings.NewReader(""), &out, &errs)
 	if code != 0 || calls != 2 || !strings.Contains(out.String(), "env-luna source=env") {
 		t.Fatalf("code %d calls %d out %s err %s", code, calls, out.String(), errs.String())
+	}
+}
+
+func TestProbeModelsEffortVariants(t *testing.T) {
+	probeEnv(t)
+	keys := "claude-low-h,claude-low-m,codex-top-h,codex-top-m,claude-top-h,claude-top-m"
+	want := [][]string{
+		{"--model", "claude-haiku-5-5", "--effort", "high"},
+		{"--model", "claude-haiku-5-5", "--effort", "medium"},
+		{"--model", embeddedManifest.Models["astra"], "-c", `model_reasoning_effort="high"`},
+		{"--model", embeddedManifest.Models["astra"], "-c", `model_reasoning_effort="medium"`},
+		{"--model", "claude-fable-5-2", "--effort", "high"},
+		{"--model", "claude-fable-5-2", "--effort", "medium"},
+	}
+	calls := 0
+	stubProbe(t, func(cwd, bin string, args []string, timeout time.Duration, log string) (execResult, error) {
+		if slices.Equal(args, []string{"--version"}) {
+			return execResult{}, os.WriteFile(log, []byte("v1"), 0600)
+		}
+		if calls >= len(want) || len(args) < 5 || !slices.Equal(args[1:5], want[calls]) {
+			t.Fatalf("probe %d: %q", calls, args)
+		}
+		calls++
+		return execResult{}, os.WriteFile(log, []byte(`{"result":"OK"}`), 0600)
+	})
+	var out, errs bytes.Buffer
+	code := run([]string{"doctor", "--probe-models", "--keys", keys}, strings.NewReader(""), &out, &errs)
+	if code != 0 || calls != len(want) {
+		t.Fatalf("code %d calls %d out %s err %s", code, calls, out.String(), errs.String())
+	}
+	for _, line := range []string{
+		"claude-low-h model=claude-haiku-5-5 source=embedded effort=high",
+		"claude-low-m model=claude-haiku-5-5 source=embedded effort=medium",
+		"claude-top-h model=claude-fable-5-2 source=embedded effort=high",
+		"claude-top-m model=claude-fable-5-2 source=embedded effort=medium",
+	} {
+		if !strings.Contains(out.String(), line) {
+			t.Errorf("missing %q in output %s", line, out.String())
+		}
 	}
 }
 func TestProbeModelsFailures(t *testing.T) {
