@@ -68,8 +68,8 @@ func startInline(runID string, d Dag, st *dagState, n *DagNode, budget time.Dura
 		}
 	}
 	deadline := time.Now().Add(budget)
-	start := func(key string) (*Task, error) {
-		t, err := newTaskIn(r.ID, "ask", key, prompt, n.dir())
+	start := func(key, reason string) (*Task, error) {
+		t, err := newTaskWithReason(r.ID, "ask", key, prompt, n.dir(), reason)
 		if err != nil {
 			return nil, err
 		}
@@ -81,7 +81,7 @@ func startInline(runID string, d Dag, st *dagState, n *DagNode, budget time.Dura
 		}
 		return t, saveTask(t)
 	}
-	t, err := start(m.Key)
+	t, err := start(m.Key, n.Reason)
 	if err != nil {
 		return err
 	}
@@ -114,7 +114,7 @@ func startInline(runID string, d Dag, st *dagState, n *DagNode, budget time.Dura
 				return
 			}
 			tried = append(tried, next.Key)
-			nt, err := start(next.Key)
+			nt, err := start(next.Key, fallbackModelReason(t.Reason, t.Key, next.Key))
 			if err != nil {
 				done <- inlineResult{node: n.Name, status: "failed", detail: "fallback: " + err.Error(), worker: t.ID}
 				return

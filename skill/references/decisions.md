@@ -238,3 +238,9 @@ Head-guard rules are added only for an observed incident. Known gaps stay docume
 orch refuses frontier keys (`claude-top-*`, `codex-top-*`) for the produce and integrate roles, the `mech-impl`, `impl`, `hard-impl` and `integrate` purposes, and `orch do`. The gate runs wherever a worker or task is started or planned: spawn, `orch contract new`, DAG validation and inline DAG nodes, `orch do`, playbook validation, fallback and respawn. Wait, collect, merge, close, status and report are not gated, so workers recorded earlier finish normally. There is no override. A user request for a stronger model applies to design, analysis and review lanes and never moves implementation onto a frontier key.
 
 Reason: a Head read a request to use a strong model as permission to run a frontier key as a hard-impl producer, which then spent a long session on implementation, integration and repeated checks that Opus-tier keys handle.
+
+## D28. Require a reason for Sol and Opus medium in execution and critical review (2026-11-28)
+
+Sol medium and Opus medium require a reason for produce, integrate, critical review and `orch do`. Runs record the Head family and warn at regular produce or integrate spawns when all three or more current producers and integrators share that family. The count excludes lost, failed and replaced workers. Claude model labels show the effective effort. The integrate chain starts with Terra medium, then tries Sol low, Opus low, Sol medium and Opus medium.
+
+Reason: over the preceding seven days, Sol medium and Opus medium accounted for about three fifths of pane workers and three quarters of pane time. Most runs used producers of one family only, the Head family was unrecorded, and low-effort Claude workers were labelled medium.

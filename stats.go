@@ -28,11 +28,19 @@ type statsRow struct {
 	seconds         float64
 	durations       int
 }
+type headFamilyRow struct {
+	Head   string `json:"head"`
+	Family string `json:"family"`
+	Key    string `json:"key"`
+	N      int    `json:"n"`
+}
+
 type statsReport struct {
-	Head      headStats   `json:"head"`
-	HeadError string      `json:"head_error,omitempty"`
-	Rows      []*statsRow `json:"rows"`
-	Skipped   int         `json:"skipped"`
+	ByHead    []headFamilyRow `json:"by_head"`
+	Head      headStats       `json:"head"`
+	HeadError string          `json:"head_error,omitempty"`
+	Rows      []*statsRow     `json:"rows"`
+	Skipped   int             `json:"skipped"`
 }
 
 // statsCommand only reads records. Older task schemas have no start timestamp: use
@@ -85,7 +93,15 @@ func statsCommand(args []string, out io.Writer) int {
 	if err = tw.Flush(); err != nil {
 		return 1
 	}
-	fmt.Fprintf(out, "skipped=%d\n\nHead\n", report.Skipped)
+	fmt.Fprintf(out, "skipped=%d\n\nby Head family\n", report.Skipped)
+	fmt.Fprintln(tw, "head\tfamily\tkey\tn")
+	for _, r := range report.ByHead {
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\n", r.Head, label(r.Family), label(r.Key), r.N)
+	}
+	if err := tw.Flush(); err != nil {
+		return 1
+	}
+	fmt.Fprintln(out, "\nHead")
 	if report.HeadError != "" {
 		fmt.Fprintf(out, "head: unavailable (%s)\n", report.HeadError)
 		return 0
@@ -112,7 +128,7 @@ func statsCommand(args []string, out io.Writer) int {
 func collectStats(cutoff time.Time) (statsReport, error) {
 	// The Head section never blocks task and pane rows.
 	head, headErr := collectHeadStats(cutoff)
-	report := statsReport{Rows: []*statsRow{}, Head: head}
+	report := statsReport{Rows: []*statsRow{}, Head: head, ByHead: []headFamilyRow{}}
 	if headErr != nil {
 		report.HeadError = headErr.Error()
 	}
@@ -124,6 +140,7 @@ func collectStats(cutoff time.Time) (statsReport, error) {
 		return report, err
 	}
 	groups := map[[3]string]*statsRow{}
+	byHead := map[[3]string]int{}
 	row := func(kind, key, purpose, status string) *statsRow {
 		id := [3]string{kind, key, purpose}
 		r := groups[id]
@@ -158,6 +175,10 @@ func collectStats(cutoff time.Time) (statsReport, error) {
 			report.Skipped++
 			run = Run{} // Do not count fields partially decoded from a corrupt record.
 		}
+		headFamily := run.HeadFamily
+		if headFamily == "" {
+			headFamily = "unknown"
+		}
 		for _, w := range run.Workers {
 			if w == nil {
 				report.Skipped++
@@ -174,6 +195,7 @@ func collectStats(cutoff time.Time) (statsReport, error) {
 			if at.Before(cutoff) {
 				continue
 			}
+			byHead[[3]string{headFamily, w.Family, w.Key}]++
 			r := row("pane", w.Key, w.Purpose, w.Status)
 			add(&r.Retries, w.CapacityRetries+w.BlockRetries)
 			fallback := 0
@@ -267,6 +289,22 @@ func collectStats(cutoff time.Time) (statsReport, error) {
 			return a.Key < b.Key
 		}
 		return a.Purpose < b.Purpose
+	})
+	for k, n := range byHead {
+		report.ByHead = append(report.ByHead, headFamilyRow{Head: k[0], Family: k[1], Key: k[2], N: n})
+	}
+	sort.Slice(report.ByHead, func(i, j int) bool {
+		a, b := report.ByHead[i], report.ByHead[j]
+		if a.Head != b.Head {
+			return a.Head < b.Head
+		}
+		if a.N != b.N {
+			return a.N > b.N
+		}
+		if a.Family != b.Family {
+			return a.Family < b.Family
+		}
+		return a.Key < b.Key
 	})
 	return report, nil
 }

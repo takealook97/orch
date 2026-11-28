@@ -50,6 +50,18 @@ func claudeModelArgs(name string) (string, string) {
 	return id, g[4]
 }
 
+// effectiveClaudeEffort preserves suffix overrides and keys whose effort comes from the shared name.
+func effectiveClaudeEffort(m Model, id, source string) string {
+	_, suffix := claudeModelArgs(id)
+	if m.claudeEffortFromName && suffix == "" && id != m.Default {
+		_, suffix = claudeModelArgs(m.Default)
+	}
+	if suffix != "" && (m.claudeEffortFromName || source == "env") {
+		return suffix
+	}
+	return m.Effort
+}
+
 // modelArgs selects the resolved model and effort for every CLI invocation.
 func modelArgs(m Model) ([]string, error) {
 	m, id, source, err := resolveModel(m)
@@ -58,17 +70,12 @@ func modelArgs(m Model) ([]string, error) {
 	}
 	args := []string{"--model", id}
 	if m.Kind == "claude" {
-		cliID, suffix := claudeModelArgs(id)
+		cliID, _ := claudeModelArgs(id)
 		args = []string{"--model", cliID}
-		// New keys set their own effort even when the shared name encodes a
-		// default. An effort suffix in a per-key environment override still wins.
-		if m.claudeEffortFromName && suffix == "" && id != m.Default {
-			// An override without an effort (CLAUDE_HIGH_M=opus) keeps the key's default effort.
-			_, suffix = claudeModelArgs(m.Default)
+		if effort := effectiveClaudeEffort(m, id, source); effort != "" {
+			args = append(args, "--effort", effort)
 		}
-		if suffix != "" && (m.claudeEffortFromName || source == "env") {
-			return append(args, "--effort", suffix), nil
-		}
+		return args, nil
 	}
 	switch {
 	case m.Effort == "":

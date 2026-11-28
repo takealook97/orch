@@ -256,6 +256,24 @@ func frontierDoError(key string) error {
 	return fmt.Errorf("frontier key %s is reasoning-only (design, analysis, review): refused for orch do; use claude-high-m (unresolved reasoning) or claude-high-l (complete plan); orch do is write execution, so use orch ask or a design or review pane for frontier reasoning", canonicalModelKey(key))
 }
 
+func mediumReasonKey(key string) bool {
+	key = canonicalModelKey(key)
+	return key == "codex-high-m" || key == "claude-high-m"
+}
+
+const mediumReasonAdvice = "name the reasoning the plan cannot settle, or write the plan and use claude-high-l or codex-high-l (choose by contract fit)"
+
+func checkMediumReason(key, role, reason string) error {
+	if mediumReasonKey(key) && (role == roleProduce || role == roleIntegrate || role == roleCritical) && strings.TrimSpace(reason) == "" {
+		return fmt.Errorf("%s needs --reason for role %q: %s", canonicalModelKey(key), role, mediumReasonAdvice)
+	}
+	return nil
+}
+
+func mediumDoError(key string) error {
+	return fmt.Errorf("%s needs --reason for orch do: %s", canonicalModelKey(key), mediumReasonAdvice)
+}
+
 func frontierSuggestion(purpose string) string {
 	for _, k := range chains[purpose] {
 		if !frontierKey(canonicalModelKey(k)) {
@@ -570,6 +588,22 @@ type modelJSON struct {
 
 var claudeDisplayRe = regexp.MustCompile(`^claude-(opus|sonnet|haiku|fable)-(\d+)(?:-(\d+))?$`)
 
+func displayModelID(m Model, id string) string {
+	if m.Kind != "claude" {
+		return id
+	}
+	g := claudeNameRe.FindStringSubmatch(id)
+	effort := effectiveClaudeEffort(m, id, m.resolvedSource)
+	if g == nil || effort == "" {
+		return id
+	}
+	name := g[1] + "-" + g[2]
+	if g[3] != "" {
+		name += "." + g[3]
+	}
+	return name + "-" + effort
+}
+
 func modelDisplay(id string) string {
 	id = strings.ToLower(id)
 	if g := claudeDisplayRe.FindStringSubmatch(id); g != nil {
@@ -585,6 +619,10 @@ func modelDisplay(id string) string {
 func modelsJSON() ([]modelJSON, error) {
 	out := make([]modelJSON, 0, len(catalog))
 	for _, m := range catalog {
+		m, id, _, err := freezeModel(m)
+		if err != nil {
+			return nil, err
+		}
 		args, err := modelArgs(m)
 		if err != nil {
 			return nil, err
@@ -601,7 +639,10 @@ func modelsJSON() ([]modelJSON, error) {
 				}
 			}
 		}
-		entry.Display = modelDisplay(entry.Model)
+		entry.Display = displayModelID(m, id)
+		if m.Kind != "claude" {
+			entry.Display = modelDisplay(entry.Model)
+		}
 		out = append(out, entry)
 	}
 	return out, nil

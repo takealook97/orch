@@ -7,11 +7,11 @@ This guide is mandatory when a trigger in [the entry point](../SKILL.md) applies
 ```bash
 orch run new --text "<original request>" --mode full --playbook feature
 # write ~/.orch/runs/<id>/acceptance.md, decisions.md
-orch contract new impl --role produce --model codex-high-m      # fill in the template
-orch spawn --model codex-high-m --name impl --role produce --purpose impl
+orch contract new impl --role produce --model claude-high-l      # fill in the template
+orch spawn --model claude-high-l --name impl --role produce --purpose mech-impl  # contract carries a complete plan
 orch prompt impl
 orch wait impl                 # judged by the status line in the result file -> finished panes close immediately
-orch spawn --model claude-medium-m --name crit --role verify-critical --reviews impl
+orch spawn --model codex-high-l --name crit --role verify-critical --reviews impl
 orch prompt crit && orch wait crit
 # If concurrent writers created worktrees: orch merge --test "<repo canonical affected check>" (merge, test, remove)
 orch run end                   # close all remaining panes and confirm removal
@@ -20,6 +20,8 @@ orch run end                   # close all remaining panes and confirm removal
 Use the repository's canonical affected check once on the final tree; do not substitute the full suite.
 
 ## DAG and effect measurement
+
+The `orch stats` section `by Head family` groups pane workers by Head family, worker family and key within the requested window. Older runs without a recorded Head family appear as `unknown`. The JSON equivalent is `by_head`.
 
 ```bash
 # write nodes (contracts) and dependencies into ~/.orch/runs/<id>/dag.yaml
@@ -158,26 +160,27 @@ Claude and Codex Head hooks restrict Claude Edit, Write, MultiEdit, and Notebook
 ```bash
 orch run new --text "<original request verbatim>" --mode full --playbook feature   # prints the run id, ~/.orch/runs/<id>/
 # Head fills in acceptance.md and writes decisions.md (interfaces, names, file-level plan) and each contract plan
-orch contract new impl-api --role produce --model codex-high-m      # contract template -> fill it in
-orch spawn --model codex-high-m --name impl-api --role produce --purpose impl --worktree ../wt-api
+orch contract new impl-api --role produce --model claude-high-l      # contract template -> fill it in
+orch spawn --model claude-high-l --name impl-api --role produce --purpose mech-impl --worktree ../wt-api  # contract carries a complete plan
 orch prompt impl-api                                          # send only the contract path and result path
 orch wait impl-api                                            # judged by the status line in the result file; auto-falls back on capacity exhaustion
 orch collect impl-api                                         # checks results + owned-file scope (a violation is a failure)
-orch spawn --model claude-medium-m --name crit-api --role verify-critical --reviews impl-api
+orch spawn --model codex-high-l --name crit-api --role verify-critical --reviews impl-api
 ...
 orch run end                                                  # close every pane and confirm removal
 ```
 
 - full+: when a design stage ran, run a design challenge (different family from the Head; spawn with `--author-family head`) before any produce worker starts. Default to `codex-high-l` for an Anthropic Head and `claude-medium-m` for an OpenAI Head. Use `codex-high-m` or `claude-high-m` for complex designs.
+- A regular produce or integrate spawn warns when the run has three or more current producers or integrators, all from the recorded Head family. The count excludes lost, failed and replaced workers.
 - To spawn several workers at once, call spawn repeatedly, then wait on all of them together with `orch wait a b c`.
-- If there are multiple pieces with dependencies, **delegate as a DAG.** Write `dag.yaml` in the run directory, then `orch dag check` -> `orch dag run`. It spawns nodes whose inputs are ready, in order of longest critical path, closes finished panes, and skips downstream nodes whose dependencies aren't done (the mechanical lane is the gate). If interrupted, calling `orch dag run` again resumes it. Check status with `orch dag status`.
+- If there are multiple pieces with dependencies, **delegate as a DAG.** Write `dag.yaml` in the run directory, then `orch dag check` -> `orch dag run`. It spawns nodes whose inputs are ready, in order of longest critical path, closes finished panes, and skips downstream nodes whose dependencies aren't done (the mechanical lane is the gate). A DAG uses a node's `reason` field where the equivalent spawn would require `--reason`, including inline critical reviews. Nodes that have already started according to readable saved state are exempt on resume. If interrupted, calling `orch dag run` again resumes it. Check status with `orch dag status`.
 
   ```yaml
   nodes:
     - {name: recon-api, model: codex-low-h, role: recon, purpose: explore}
-    - {name: impl-api, model: codex-high-m, role: produce, purpose: impl, needs: [recon-api], worktree: ../wt-api}
+    - {name: impl-api, model: claude-high-l, role: produce, purpose: mech-impl, needs: [recon-api], worktree: ../wt-api}
     - {name: mech-api, run: "<repo canonical affected check>", role: verify-mech, worktree: ../wt-api, needs: [impl-api]}
-    - {name: crit-api, model: claude-medium-m, role: verify-critical, reviews: [impl-api], needs: [mech-api]}
+    - {name: crit-api, model: codex-high-l, role: verify-critical, reviews: [impl-api], needs: [mech-api]}
     - {name: neu-api, model: gemini-medium-m, role: verify-neutral, reviews: [impl-api], needs: [mech-api]}
   ```
   Contracts default to `contracts/<name>.md`. `reviews` also implies `needs`. Output the Head wrote is `author_family: [head]`. A `run` node has no model or contract: orch runs the command in its `cwd`/`worktree`, writes the summary as its result file, and fails the node (skipping everything behind it) on a nonzero exit. A `pane: false` node (recon or verify-* only) runs its contract through `orch ask` and saves the final message as its result file. Neither takes a row, and neither can be reviewed.
@@ -190,7 +193,7 @@ orch run end                                                  # close every pane
 
 ## 3. Contracts
 
-Pane workers need a contract; `orch ask`/`orch do` do not (their flags and requirement text are the contract). Fill in the template `orch contract new` produces. If a required section (Goal, Inputs, Scope, Permissions, Deliverables, Result report) is missing, `orch prompt` refuses.
+Pane workers need a contract; `orch ask`/`orch do` do not (their flags and requirement text are the contract). Fill in the template `orch contract new` produces. If a required section (Goal, Inputs, Scope, Permissions, Deliverables, Result report) is missing, `orch prompt` refuses. For produce and integrate contracts, a missing, empty or placeholder-only Plan section triggers a warning and the prompt proceeds. The warning says to write the steps (file, function, change, test) so a low-effort key can do the work.
 
 Each run has `knowledge.md` for verified reusable facts with sources. Workers may put at most eight facts in the optional `## Reusable facts` result section; orch merges them on done/partial completion, deduplicates them and records their worker source. The Head curates this file. Pane and inline DAG prompts automatically reference existing results for the node's explicit `needs` (including `reviews`). Non-verifier prompts also reference run knowledge; `verify-*` lanes receive no automatic knowledge reference or undeclared author results, preserving independent verification.
 
@@ -222,8 +225,8 @@ Use the same keys for `orch ask`, `orch do`, and `orch spawn`. Pick the cheapest
 | Drafting interfaces/schemas | `codex-high-m` | wide blast radius -> `claude-high-m` | impl |
 | Scoped known fixes (including tiny one-file edits), constrained writing and mechanical extraction | `codex-medium-m` | Sonnet if qualified → `claude-medium-m` | mech-impl |
 | Planned implementation: the contract specifies expected behavior, affected interfaces or files, and the acceptance check (features, bug fixes with a known cause, test code, mechanical edits) | `claude-high-l` (alternate `codex-high-l`) | qualified Terra or Sonnet for narrow fixes | mech-impl |
-| Implementation where the worker still has to choose the approach or find the cause | `codex-high-m` | -- | impl |
-| Hard implementation/debugging (concurrency, performance, security, complex state, flaky repro) | `claude-high-m` | reliable repro, localized cause -> `codex-high-m` | hard-impl |
+| Implementation where the worker still has to choose the approach or find the cause | `codex-high-m` | Needs `--reason` | impl |
+| Hard implementation/debugging (concurrency, performance, security, complex state, flaky repro) | `claude-high-m` | reliable repro, localized cause -> `codex-high-m`; both keys need `--reason` | hard-impl |
 | Alternative implementation/design (for comparison) | `claude-medium-m` | primary is Anthropic -> `codex-high-m` | alt |
 | Docs, reports, research synthesis | `claude-medium-m` | deep technical content or conflicting sources -> `claude-high-m` | docs |
 | Short summaries, changelogs | `codex-medium-m` | -- | extract |
@@ -236,7 +239,7 @@ Design is the Head's job: the Head writes decisions.md and the plans in each con
 
 Model defaults and overrides: [canonical generated catalog](../../README.md#model-catalog).
 
-Capability tiers increase as Luna → Terra → Sol → Astra and Haiku → Sonnet → Opus → Fable. Effort is a separate setting. Use Terra or Sonnet for implementation that fits their capabilities. Prefer Opus low (`claude-high-l`), with Sol low (`codex-high-l`) as the alternate, when the plan specifies expected behavior, affected interfaces or files, and the acceptance check. This preference holds whatever the Head vendor; the worker's actual author family picks the critical reviewer: Claude-authored work gets Sol low (`codex-high-l`), or Sol medium (`codex-high-m`) for a named deeper review, and Codex-authored work gets an independent Claude reviewer. Use qualified Terra or Sonnet for narrow fixes. Return plan gaps to the Head and select higher effort only for a named unresolved reasoning need. Diagnose a first ordinary test failure at the selected effort. Select Astra or Fable explicitly when the contract warrants a frontier model. Frontier keys are reasoning-only (design, analysis, review): orch refuses them for produce and integrate roles, implementation purposes and `orch do`. A user request for a stronger model applies to those reasoning lanes and never moves implementation onto a frontier key. Use medium (`codex-top-m` or `claude-top-m`) for bounded reasoning and high (`codex-top-h` or `claude-top-h`) for substantial ambiguity or deep reasoning. Prefer Haiku high for new read-oriented work. Relative cost labels are planning guidance. Capacity recovery uses the selected CLI route and account pool.
+Capability tiers increase as Luna → Terra → Sol → Astra and Haiku → Sonnet → Opus → Fable. Effort is a separate setting. Use Terra or Sonnet for implementation that fits their capabilities. Prefer Opus low (`claude-high-l`), with Sol low (`codex-high-l`) as the alternate, when the plan specifies expected behavior, affected interfaces or files, and the acceptance check. This preference holds whatever the Head vendor; the worker's actual author family picks the critical reviewer: Claude-authored work gets Sol low (`codex-high-l`), or Sol medium (`codex-high-m`) for a named deeper review, and Codex-authored work gets Sonnet (`claude-medium-m`), or Opus medium (`claude-high-m`) for a named deeper review. Use qualified Terra or Sonnet for narrow fixes. Return plan gaps to the Head and select higher effort only for a named unresolved reasoning need. Sol medium (`codex-high-m`) and Opus medium (`claude-high-m`) need `--reason` naming the reasoning the plan cannot settle when they produce, integrate, critically review or run `orch do`; orch refuses them without it. Choose the family by what the contract needs, never by the Head's own family; orch records the Head family and warns when every producer in a run shares it. Diagnose a first ordinary test failure at the selected effort. Select Astra or Fable explicitly when the contract warrants a frontier model. Frontier keys are reasoning-only (design, analysis, review): orch refuses them for produce and integrate roles, implementation purposes and `orch do`. A user request for a stronger model applies to those reasoning lanes and never moves implementation onto a frontier key. Use medium (`codex-top-m` or `claude-top-m`) for bounded reasoning and high (`codex-top-h` or `claude-top-h`) for substantial ambiguity or deep reasoning. Prefer Haiku high for new read-oriented work. Relative cost labels are planning guidance. Claude model IDs in the catalog and new records show the effective effort when the ID has the catalog version format. Capacity recovery uses the selected CLI route and account pool.
 
 Use these purpose chains for recovery.
 
@@ -271,7 +274,7 @@ Plan verification at the same time you assign the production work. An author's o
 | Neutral | verify-neutral | `gemini-medium-m` (never given the author's self-assessment) | Original request, acceptance criteria, deliverables, evidence of actual behavior | Requirements checklist |
 | Adversarial | verify-adversarial | A different family from the author, `gemini-medium-m` forbidden. Default `claude-high-m`; `codex-high-m` if the author is Anthropic | One concrete attack target | A counterexample or grounds for refuting it |
 
-Default critical-lane placement: author OpenAI -> `claude-medium-m` (or `claude-high-m` if complex) · Anthropic -> `codex-high-l` (or `codex-high-m` if complex or full+) · Google -> `claude-medium-m` (or `claude-high-m` if complex). For QA, use the least costly review-capable key from a different family. Choose a stronger key when complexity, full+, or a confirmed missed defect warrants it.
+Default critical-lane placement: author OpenAI -> `claude-medium-m` (or `claude-high-m` if complex) · Anthropic -> `codex-high-l` (or `codex-high-m` if complex or full+) · Google -> `claude-medium-m` (or `claude-high-m` if complex). Critical reviewers on `claude-high-m` or `codex-high-m` need `--reason`. For QA, use the least costly review-capable key from a different family. Choose a stronger key when complexity, full+, or a confirmed missed defect warrants it.
 
 | Mode | Mechanical | Critical | Neutral | Adversarial |
 |---|---|---|---|---|

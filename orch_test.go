@@ -183,7 +183,7 @@ func TestFallbackRespectsFamily(t *testing.T) {
 	if !ok || m.Key != "codex-high-l" {
 		t.Fatalf("got %v %v", m.Key, ok)
 	}
-	// A Codex author gets an independent Claude reviewer at Sonnet medium, then Opus medium.
+	// A Codex author gets Sonnet medium, or Opus medium for a named deeper review.
 	m, ok = nextFallback("verify-critical", "", roleCritical, []string{familyOpenAI}, nil, nil)
 	if !ok || m.Key != "claude-medium-m" {
 		t.Fatalf("codex-authored critical = %s %v", m.Key, ok)
@@ -617,7 +617,7 @@ func TestRunStateAndResolve(t *testing.T) {
 
 func TestSpawnRefusesWorker(t *testing.T) {
 	t.Setenv("ORCH_ROLE", "worker")
-	if _, err := spawn(spawnOpts{Account: "same", Key: "claude-high-m", Name: "x", Role: roleProduce}); err == nil || !strings.Contains(err.Error(), "worker") {
+	if _, err := spawn(spawnOpts{Account: "same", Key: "claude-high-m", Reason: "exercise spawn behavior", Name: "x", Role: roleProduce}); err == nil || !strings.Contains(err.Error(), "worker") {
 		t.Fatalf("err = %v", err)
 	}
 	t.Setenv("ORCH_ROLE", "")
@@ -790,7 +790,7 @@ func TestSpawnRefusesOtherHeadsRun(t *testing.T) {
 	t.Setenv("HERDR_PANE_ID", "w1:p1")
 	r, _ := createRun("x", "light", "", "")
 	t.Setenv("HERDR_PANE_ID", "w1:p9")
-	_, err := spawn(spawnOpts{Account: "same", Run: r.ID, Key: "codex-high-m", Name: "x", Role: roleProduce})
+	_, err := spawn(spawnOpts{Account: "same", Run: r.ID, Key: "codex-high-m", Reason: "exercise spawn behavior", Name: "x", Role: roleProduce})
 	if err == nil || !strings.Contains(err.Error(), "another Head") {
 		t.Fatalf("err = %v", err)
 	}

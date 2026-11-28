@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -105,10 +106,7 @@ func loadMeasurements() ([]Measurement, error) {
 }
 func recordTaskMeasurement(t *Task) error {
 	m := Measurement{Version: 1, ID: t.ID + "-execution", Session: t.Run, Period: "task", Subject: "task", Entity: t.ID, Phase: "execution", Source: "orch-task", Kind: "missing", Coverage: "unavailable", DurationMS: &t.DurationMS}
-	m.Model = t.ModelID
-	if m.Model == "" {
-		m.Model = t.Key
-	}
+	m.Model = cmp.Or(t.ModelRaw, t.ModelID, t.Key)
 	if t.Usage != nil {
 		m.Kind = "measured"
 		m.Coverage = "partial"
@@ -134,10 +132,7 @@ func recordPaneCompletion(runID string, w *Worker, status string) error {
 		phase = "review"
 	}
 	m := Measurement{Version: 1, ID: w.Name + "-completion-" + status, Session: runID, Period: "run", Subject: "pane", Entity: w.Name, Phase: phase, Source: "orch-completion-gate", Kind: "missing", Coverage: "unavailable"}
-	m.Model = w.ModelID
-	if m.Model == "" {
-		m.Model = w.Key
-	}
+	m.Model = cmp.Or(w.ModelRaw, w.ModelID, w.Key)
 	if status == "failed" || status == "blocked" {
 		m.Event = "failure"
 		m.Reason = "validation"

@@ -131,7 +131,7 @@ func TestArchAuditDagScopeGate(t *testing.T) {
 	os.WriteFile(filepath.Join(dir, "outside.txt"), []byte("outside"), 0600)
 	r.Workers = []*Worker{{Name: "impl", Role: "produce", Key: "codex-high-m", Family: familyOpenAI, Cwd: dir, Contract: r.contractPath("impl"), Result: r.resultPath("impl"), Status: "done"}}
 	saveFixture(t, r)
-	y := fmt.Sprintf("nodes:\n  - {name: impl, model: codex-high-m, role: produce}\n  - {name: after, run: 'test -e outside.txt', cwd: %q, role: verify-mech, needs: [impl]}\n", dir)
+	y := fmt.Sprintf("nodes:\n  - {name: impl, model: codex-high-m, role: produce, reason: exercise DAG behavior}\n  - {name: after, run: 'test -e outside.txt', cwd: %q, role: verify-mech, needs: [impl]}\n", dir)
 	os.WriteFile(filepath.Join(r.dir(), "dag.yaml"), []byte(y), 0600)
 	st := &dagState{Nodes: map[string]*dagNodeState{"impl": {Status: "running", Worker: "impl"}, "after": {Status: "pending"}}}
 	saveDagState(r, st)

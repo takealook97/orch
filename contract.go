@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path"
@@ -47,6 +48,39 @@ func validateContract(body string) error {
 		return fmt.Errorf("contract is missing required sections: %s", strings.Join(missing, ", "))
 	}
 	return nil
+}
+
+var planListMarker = regexp.MustCompile(`^(?:[-*] |[0-9]+[.)] )`)
+
+func planPlaceholder(line string) bool {
+	line = strings.TrimSpace(planListMarker.ReplaceAllString(line, ""))
+	switch strings.ToLower(line) {
+	case "tbd", "todo", "n/a":
+		return true
+	}
+	return strings.HasPrefix(line, "<") && strings.HasSuffix(line, ">") &&
+		!strings.ContainsAny(line[1:len(line)-1], "<>")
+}
+
+func warnUnfilledPlan(w *Worker, body string, out io.Writer) {
+	if !producerRole(w.Role) {
+		return
+	}
+	inPlan := false
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "## ") {
+			if inPlan {
+				break
+			}
+			inPlan = line == "## Plan"
+			continue
+		}
+		if inPlan && line != "" && !planPlaceholder(line) {
+			return
+		}
+	}
+	fmt.Fprintf(out, "orch: warning: contract %s has no plan; write the steps (file, function, change, test) so a low-effort key can do the work\n", w.Name)
 }
 
 func contractTemplate(r *Run, name, role, key string) string {

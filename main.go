@@ -24,7 +24,7 @@ Run management
 Delegation
   orch ask --model K [--cwd DIR] [--max-output N] [--timeout MS] [--account same|hook] [--background] [--fresh] [--json] "question"
   orch recall "query" [--limit N] [--all-repos] [--json]  search past answers and results
-  orch do --model K --own GLOBS [--test CMD] [--worktree DIR|--no-worktree] [--cwd DIR] [--background] [--timeout MS] [--account same|hook] [--diff-lines N] [--json] "requirement"
+  orch do --model K --own GLOBS [--reason "..."] [--test CMD] [--worktree DIR|--no-worktree] [--cwd DIR] [--background] [--timeout MS] [--account same|hook] [--diff-lines N] [--json] "requirement"
   orch test [--fresh] [--cwd DIR] [--max-lines N] [--timeout MS] [--json] "CMD"
                                         ask/do/test: flags first; the text starts at the first
                                         non-flag argument (use -- before text that starts with -)
@@ -34,7 +34,7 @@ Delegation
   orch report [--run ID|--for-terminal T] [--json|--html [--open]] [--full]  concise run report: report.md (default), JSON, or HTML in the run dir; --full appends the run record
   orch contract new <name> --role R --model K [--run ID]
            [--reviews AUTHOR --diff BASE..HEAD [--mech TASK|PATH] [--focus TEXT] [--cwd REPO]]
-  orch spawn --model K --name N --role R [--purpose P] [--reviews a,b] [--author-family head|openai|anthropic|google]
+  orch spawn --model K --name N --role R [--reason "..."] [--purpose P] [--reviews a,b] [--author-family head|openai|anthropic|google]
            [--cwd D|--worktree D] [--no-worktree] [--account auto|cr|same|hook] [--run ID]
   orch prompt <name> [--contract FILE] [--wait] [--timeout MS]
   orch wait [name...] [--timeout MS] [--no-fallback]      detect completion from the result file status line
@@ -264,16 +264,16 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		tw := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(tw, "key\tCLI\tfamily\tcost\targs\tmodel id\tsource\toverride\tstrengths")
 		for _, m := range catalog {
+			m, id, source, err := freezeModel(m)
+			if err != nil {
+				return fail(err)
+			}
 			args, err := modelArgs(m)
 			shown := strings.Join(args, " ")
 			if err != nil {
 				shown = "invalid: " + err.Error()
 			}
-			id, source, err := resolvedModel(m)
-			if err != nil {
-				return fail(err)
-			}
-			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", m.Key, m.Kind, m.Family, m.Cost, shown, id, source, modelVar(m), m.Summary)
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n", m.Key, m.Kind, m.Family, m.Cost, shown, displayModelID(m, id), source, modelVar(m), m.Summary)
 		}
 		tw.Flush()
 		fmt.Fprintln(stdout, "\n"+tierSummary())
@@ -430,6 +430,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
 			return fail(err)
 		}
+		if checkMediumReason(*key, *role, "") != nil {
+			fmt.Fprintf(stderr, "orch: note: spawn with %s for role %q will need --reason\n", canonicalModelKey(*key), *role)
+		}
 		fmt.Fprintln(stdout, p)
 		return 0
 
@@ -460,6 +463,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		name := fs.String("name", "", "worker name")
 		role := fs.String("role", "", "role")
 		purpose := fs.String("purpose", "", "purpose (fallback chain)")
+		reason := fs.String("reason", "", "reason for medium effort")
 		reviews := fs.String("reviews", "", "reviewed workers")
 		authorFam := fs.String("author-family", "", "author outside the run: openai|anthropic|google|head")
 		cwd := fs.String("cwd", "", "working directory")
@@ -474,7 +478,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "orch:", err)
 			return 2
 		}
-		w, err := spawn(spawnOpts{Serves: serves, FixOf: *fixOf, Run: *runFlag, Key: *key, Name: *name, Role: *role, Purpose: *purpose,
+		w, err := spawn(spawnOpts{Serves: serves, FixOf: *fixOf, Run: *runFlag, Key: *key, Name: *name, Role: *role, Purpose: *purpose, Reason: *reason,
 			Reviews: splitList(*reviews), AuthorFamilies: splitList(*authorFam), Cwd: *cwd, Worktree: *wt, NoWorktree: *noWT, Account: *account})
 		if err != nil {
 			return fail(err)
@@ -636,7 +640,11 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if err != nil {
 			return fail(err)
 		}
-		fmt.Fprintf(stdout, "run %s · %s · mode=%s · Head=%s\n", r.ID, r.Status, r.Mode, r.HeadPane)
+		fmt.Fprintf(stdout, "run %s · %s · mode=%s · Head=%s", r.ID, r.Status, r.Mode, r.HeadPane)
+		if r.HeadFamily != "" {
+			fmt.Fprintf(stdout, " (%s)", r.HeadFamily)
+		}
+		fmt.Fprintln(stdout)
 		tw := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
 		fmt.Fprintln(tw, "worker\tkey\trole\tstatus\tresult\tpane\taccount\telapsed")
 		for _, w := range r.Workers {

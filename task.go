@@ -49,7 +49,9 @@ type Task struct {
 	Commit          string            `json:"commit,omitempty"`
 	Committed       bool              `json:"committed,omitempty"`
 	Merged          bool              `json:"merged,omitempty"`
+	Reason          string            `json:"reason,omitempty"`
 	ModelID         string            `json:"model_id,omitempty"`
+	ModelRaw        string            `json:"model_raw,omitempty"`
 	ID              string            `json:"task"`
 	Run             string            `json:"run"`
 	Kind            string            `json:"kind"`
@@ -219,7 +221,11 @@ func newTask(kind, key, text, cwd string) (*Task, error) {
 
 // newTaskIn registers a one-off task in run id.
 func newTaskIn(id, kind, key, text, cwd string) (*Task, error) {
-	var resolvedID string
+	return newTaskWithReason(id, kind, key, text, cwd, "")
+}
+
+func newTaskWithReason(id, kind, key, text, cwd, reason string) (*Task, error) {
+	var resolvedID, modelRaw string
 	if key != "" {
 		m, err := modelByKey(key)
 		if err != nil {
@@ -228,10 +234,11 @@ func newTaskIn(id, kind, key, text, cwd string) (*Task, error) {
 		if kind == "do" && frontierKey(m.Key) {
 			return nil, frontierDoError(m.Key)
 		}
-		resolvedID, err = modelID(m)
+		m, modelRaw, _, err = freezeModel(m)
 		if err != nil {
 			return nil, err
 		}
+		resolvedID = displayModelID(m, modelRaw)
 	}
 	var t *Task
 	err := withRun(id, func(r *Run) error {
@@ -242,7 +249,7 @@ func newTaskIn(id, kind, key, text, cwd string) (*Task, error) {
 			}
 		}
 		name := fmt.Sprintf("task-%d", max+1)
-		t = &Task{ID: name, Run: id, Kind: kind, Key: key, ModelID: resolvedID, Status: "running", Dir: taskPath(id, name), Cwd: cwd, Pid: os.Getpid(), Heartbeat: time.Now()}
+		t = &Task{ID: name, Run: id, Kind: kind, Key: key, ModelID: resolvedID, ModelRaw: modelRaw, Reason: reason, Status: "running", Dir: taskPath(id, name), Cwd: cwd, Pid: os.Getpid(), Heartbeat: time.Now()}
 		if err := os.MkdirAll(t.Dir, 0700); err != nil {
 			return err
 		}
@@ -665,11 +672,13 @@ func runTaskWithProviderStop(t *Task, stop *providerStop) (retErr error) {
 		t.Note = refusal.Error()
 		return refusal
 	}
-	m, t.ModelID, _, err = freezeModel(m)
+	m, id, _, err := freezeModel(m)
 	if err != nil {
 		t.Status = "failed"
 		return err
 	}
+	t.ModelID = displayModelID(m, id)
+	t.ModelRaw = id
 	// A background runner may resolve newer settings than the process that queued it.
 	// Persist its actual selection before the child starts so in-flight records agree.
 	if err := saveTask(t); err != nil {
@@ -1107,9 +1116,10 @@ func taskCommand(kind string, args []string, stdout, stderr io.Writer) int {
 	account := fs.String("account", "same", "same|hook")
 	asJSON := fs.Bool("json", false, "JSON output")
 	maxLines := fs.Int("max-lines", 40, "test excerpt lines")
-	var servesFlag, fixOf string
+	var servesFlag, fixOf, reason string
 	diffLines := 0
 	if kind == "do" {
+		fs.StringVar(&reason, "reason", "", "reason for medium effort")
 		fs.IntVar(&diffLines, "diff-lines", defaultDiffLines, "include the net diff when added+deleted lines are at most N; 0 disables")
 		fs.StringVar(&servesFlag, "serves", "", "goal criteria, comma-separated")
 		fs.StringVar(&fixOf, "fix-of", "", "fix shard")
@@ -1172,6 +1182,10 @@ func taskCommand(kind string, args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "orch:", frontierDoError(m.Key))
 		return 1
 	}
+	if kind == "do" && mediumReasonKey(m.Key) && strings.TrimSpace(reason) == "" {
+		fmt.Fprintln(stderr, "orch:", mediumDoError(m.Key))
+		return 1
+	}
 	if kind == "do" && strings.TrimSpace(strings.Join(own, ",")) == "" {
 		fmt.Fprintln(stderr, "orch: --own is required")
 		return 2
@@ -1222,7 +1236,12 @@ func taskCommand(kind string, args []string, stdout, stderr io.Writer) int {
 		}
 	}
 	defer func() { unlockWriters() }()
-	t, err := newTask(kind, *key, pos[0], *cwd)
+	runID, err := taskRun(pos[0])
+	if err != nil {
+		fmt.Fprintln(stderr, "orch:", err)
+		return 1
+	}
+	t, err := newTaskWithReason(runID, kind, *key, pos[0], *cwd, reason)
 	if err != nil {
 		fmt.Fprintln(stderr, "orch:", err)
 		return 1

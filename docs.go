@@ -51,11 +51,8 @@ func modelMarkdown() string {
 	for _, m := range catalog {
 		id, effort := m.Default, m.Effort
 		if m.Kind == "claude" {
-			cliID, suffix := claudeModelArgs(id)
-			id = cliID
-			if effort == "" {
-				effort = suffix
-			}
+			id = displayModelID(m, id)
+			effort = effectiveClaudeEffort(m, m.Default, "")
 		}
 		if effort == "" {
 			effort = "—"

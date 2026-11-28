@@ -30,7 +30,9 @@ type Worker struct {
 	Commit          string    `json:"commit,omitempty"`
 	Committed       bool      `json:"committed,omitempty"`
 	Merged          bool      `json:"merged,omitempty"`
+	Reason          string    `json:"reason,omitempty"`
 	ModelID         string    `json:"model_id,omitempty"`
+	ModelRaw        string    `json:"model_raw,omitempty"`
 	Terminal        string    `json:"terminal,omitempty"`
 	Rollout         string    `json:"rollout,omitempty"` // Codex session log, found from the contract path
 	Name            string    `json:"name"`
@@ -76,6 +78,8 @@ type Run struct {
 	Backend       string            `json:"backend,omitempty"`
 	ID            string            `json:"id"`
 	Created       time.Time         `json:"created"`
+	HeadFamily    string            `json:"head_family,omitempty"`
+	HeadKind      string            `json:"head_kind,omitempty"`
 	HeadPane      string            `json:"head_pane"`
 	Workspace     string            `json:"workspace"`
 	Tab           string            `json:"tab"`
@@ -307,6 +311,15 @@ func newRun(request, mode, playbook, goal string, adhoc bool) (*Run, error) {
 		Goal:      goal,
 		Status:    "active",
 		Workers:   []*Worker{},
+	}
+	if headID() != "" {
+		r.HeadFamily, _ = resolveFamily("head")
+		for kind, family := range kindFamily {
+			if family == r.HeadFamily {
+				r.HeadKind = kind
+				break
+			}
+		}
 	}
 	if backend() == "app" && !adhoc && (r.Workspace == "" || r.Tab == "") {
 		return nil, fmt.Errorf("cannot resolve Head space/tab from herdr-app ls")

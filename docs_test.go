@@ -23,9 +23,9 @@ func TestManifestMarkdown(t *testing.T) {
 	for _, want := range []string{
 		"Luna < Terra < Sol < Astra",
 		"Haiku < Sonnet < Opus < Fable",
-		"`claude-fable-5-2` | medium | `CLAUDE_TOP_M`",
-		"`claude-fable-5-2` | high | `CLAUDE_TOP_H`",
-		"`claude-haiku-5-5` | high | `CLAUDE_LOW_H`",
+		"`fable-5.2-medium` | medium | `CLAUDE_TOP_M`",
+		"`fable-5.2-high` | high | `CLAUDE_TOP_H`",
+		"`haiku-5.5-high` | high | `CLAUDE_LOW_H`",
 		"`" + embeddedManifest.Models["astra"] + "` | high | `CODEX_TOP_H`",
 	} {
 		if !strings.Contains(got, want) {

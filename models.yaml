@@ -41,7 +41,7 @@ keys:
     model: sol
     effort: "medium"
     cost: "medium+"
-    use: "general implementation, debugging, integration, technical review"
+    use: "general implementation, debugging, integration, technical review; needs --reason to produce, integrate, critically review or run orch do"
   - key: codex-top-h
     kind: codex
     family: openai
@@ -97,7 +97,7 @@ keys:
     model: opus
     effort: ""
     cost: "high"
-    use: "hard implementation and debugging, ambiguous design, deep review, adversarial verification"
+    use: "hard implementation and debugging, ambiguous design, deep review, adversarial verification; needs --reason to produce, integrate, critically review or run orch do"
   - key: claude-top-h
     kind: claude
     family: anthropic
@@ -135,7 +135,7 @@ fallbacks:
   alt: [claude-medium-m, codex-high-m, claude-high-m]
   docs: [claude-medium-m, codex-high-m, claude-high-m]
   analysis: [codex-high-m, claude-high-m, claude-medium-m]
-  integrate: [codex-high-m, claude-high-m]
+  integrate: [codex-medium-m, codex-high-l, claude-high-l, codex-high-m, claude-high-m]
   image: [codex-high-m]
   verify-mech: [codex-low-h, claude-medium-m, codex-high-m]
   verify-critical: [codex-high-l, claude-medium-m, codex-high-m, claude-high-m]

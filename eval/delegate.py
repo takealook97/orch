@@ -152,6 +152,8 @@ def invoke(task, workspace, arm, orch, timeout_seconds=1800):
     key = HEAD_KEY if arm == "A" else worker_key(task)
     cmd = [orch, task["mode"], "--model", key, "--cwd", workspace, "--json"]
     if task["mode"] == "do":
+        if key in {"codex-high-m", "claude-high-m"}:
+            cmd += ["--reason", "evaluate implementation and diagnosis at this effort"]
         owned = [name for name in task["solution"] if name not in task["files"] or task["solution"][name] != task["files"][name]]
         cmd += ["--own", ",".join(owned)]
     if task["mode"] == "ask":

@@ -24,6 +24,7 @@ type DagNode struct {
 	Serves       []int    `yaml:"serves"`
 	FixOf        string   `yaml:"fix_of"`
 	Name         string   `yaml:"name"`
+	Reason       string   `yaml:"reason"`
 	Model        string   `yaml:"model"`
 	Run          string   `yaml:"run"`
 	Pane         *bool    `yaml:"pane"`
@@ -111,12 +112,15 @@ func (d Dag) node(name string) *DagNode {
 // validateDag checks names, models, roles, contracts, references, cycles and the lane
 // constraints that can be decided statically from the reviewed nodes' models.
 func validateDag(r *Run, d Dag) []string {
+	return validateDagWithSavedNodes(r, d, savedDagNodes(r))
+}
+
+func validateDagWithSavedNodes(r *Run, d Dag, saved map[string]*dagNodeState) []string {
 	var errs []string
 	bad := func(format string, a ...any) { errs = append(errs, fmt.Sprintf(format, a...)) }
 	if len(d.Nodes) == 0 {
 		bad("no nodes")
 	}
-	doneNodes := savedDoneNodes(r)
 	seen := map[string]bool{}
 	for _, n := range d.Nodes {
 		if !nameRE.MatchString(n.Name) {
@@ -173,8 +177,13 @@ func validateDag(r *Run, d Dag) []string {
 			}
 		}
 		// A node already saved as done never starts again, so it is exempt.
-		if err := checkFrontierUse(m.Key, n.Role, nodePurpose); err != nil && !doneNodes[n.Name] {
+		if err := checkFrontierUse(m.Key, n.Role, nodePurpose); err != nil && (saved[n.Name] == nil || saved[n.Name].Status != "done") {
 			bad("%s: %v", n.Name, err)
+		}
+		if _, known := saved[n.Name]; !known {
+			if err := checkMediumReason(m.Key, n.Role, n.Reason); err != nil {
+				bad("%s: %s", n.Name, strings.Replace(err.Error(), "--reason", "reason:", 1))
+			}
 		}
 		body, err := os.ReadFile(filepath.Join(r.dir(), n.Contract))
 		if err != nil {
@@ -295,24 +304,23 @@ func criticalLength(d Dag) map[string]int {
 	return memo
 }
 
-// savedDoneNodes returns the nodes the saved DAG state records as done.
-// A missing or unreadable state file means no node is done.
-func savedDoneNodes(r *Run) map[string]bool {
-	done := map[string]bool{}
+// savedDagNodes returns only persisted nodes that have already started.
+func savedDagNodes(r *Run) map[string]*dagNodeState {
 	data, err := os.ReadFile(dagStatePath(r))
 	if err != nil {
-		return done
+		return nil
 	}
 	var st dagState
 	if json.Unmarshal(data, &st) != nil {
-		return done
+		return nil
 	}
-	for name, ns := range st.Nodes {
-		if ns != nil && ns.Status == "done" {
-			done[name] = true
+	started := make(map[string]*dagNodeState)
+	for name, node := range st.Nodes {
+		if node != nil && node.Status != "" && node.Status != "pending" {
+			started[name] = node
 		}
 	}
-	return done
+	return started
 }
 
 func dagStatePath(r *Run) string { return filepath.Join(r.dir(), "dag-state.json") }
@@ -423,7 +431,8 @@ func dagRun(runFlag string, timeout time.Duration, out io.Writer) (*dagState, er
 	if err != nil {
 		return nil, err
 	}
-	if errs := validateDag(r, d); len(errs) > 0 {
+	saved := savedDagNodes(r)
+	if errs := validateDagWithSavedNodes(r, d, saved); len(errs) > 0 {
 		return nil, fmt.Errorf("DAG check failed:\n  %s", strings.Join(errs, "\n  "))
 	}
 	st, err := loadDagState(r, d)
@@ -572,8 +581,9 @@ func dagRun(runFlag string, timeout time.Duration, out io.Writer) (*dagState, er
 				fmt.Fprintf(out, "%s\tstarted\t%s (%s)\n", name, st.Nodes[name].Worker, what)
 				continue
 			}
+			_, resumedNode := saved[n.Name]
 			w, err := spawn(spawnOpts{
-				Serves: n.Serves, FixOf: n.FixOf, Run: runID, Key: n.Model, Name: n.Name, Role: n.Role, Purpose: n.Purpose,
+				Serves: n.Serves, FixOf: n.FixOf, Run: runID, Key: n.Model, Name: n.Name, Role: n.Role, Purpose: n.Purpose, Reason: n.Reason, resumeDAG: resumedNode,
 				Reviews: currentWorkers(st, n.Reviews), AuthorFamilies: n.AuthorFamily,
 				Cwd: n.Cwd, Worktree: nodeWorktree(n.Worktree), NoWorktree: n.Worktree == "none", Account: n.Account,
 			})

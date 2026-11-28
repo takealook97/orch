@@ -18,14 +18,16 @@ import (
 var nameRE = regexp.MustCompile(`^[a-z][a-z0-9_-]{0,31}$`)
 
 type spawnOpts struct {
-	Serves  []int
-	FixOf   string
-	Run     string
-	Key     string
-	Name    string
-	Role    string
-	Purpose string
-	Reviews []string
+	Serves    []int
+	FixOf     string
+	Run       string
+	Key       string
+	Name      string
+	Role      string
+	Purpose   string
+	Reason    string
+	resumeDAG bool
+	Reviews   []string
 	// AuthorFamilies names authors that are not workers of this run, e.g. the Head itself.
 	AuthorFamilies []string
 	Cwd            string
@@ -164,6 +166,27 @@ func lockHead(head string) (func(), error) {
 	return func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN); _ = f.Close() }, nil
 }
 
+func producerRole(role string) bool {
+	return role == roleProduce || role == roleIntegrate
+}
+
+func sameFamilyProducers(r *Run) bool {
+	if r.HeadFamily == "" {
+		return false
+	}
+	count := 0
+	for _, w := range r.Workers {
+		if w.Status == "lost" || w.Status == "failed" || !producerRole(w.Role) || replacementOf(r, w.Name) != nil {
+			continue
+		}
+		if w.Family != r.HeadFamily {
+			return false
+		}
+		count++
+	}
+	return count >= 3
+}
+
 func spawn(o spawnOpts) (*Worker, error) {
 	if err := requireHead(); err != nil {
 		return nil, err
@@ -194,6 +217,11 @@ func spawn(o spawnOpts) (*Worker, error) {
 	}
 	if err := checkFrontierUse(m.Key, o.Role, o.Purpose); err != nil {
 		return nil, err
+	}
+	if !o.resumeDAG && o.Fallback == "" {
+		if err := checkMediumReason(m.Key, o.Role, o.Reason); err != nil {
+			return nil, err
+		}
 	}
 	release := func() {}
 	committed := false
@@ -374,13 +402,14 @@ func spawn(o spawnOpts) (*Worker, error) {
 			triedAcc = append(triedAcc, acc.Label)
 		}
 		w := &Worker{
-			Terminal: terminal, Name: o.Name, Key: m.Key, ModelID: resolvedID, Family: m.Family, Kind: m.Kind, Pane: pane, Tab: tab, Role: o.Role,
-			Purpose: o.Purpose, Reviews: o.Reviews, Account: acc.Label, Cwd: cwd, Worktree: o.Worktree,
+			Terminal: terminal, Name: o.Name, Key: m.Key, ModelID: displayModelID(m, resolvedID), ModelRaw: resolvedID, Family: m.Family, Kind: m.Kind, Pane: pane, Tab: tab, Role: o.Role,
+			Purpose: o.Purpose, Reason: o.Reason, Reviews: o.Reviews, Account: acc.Label, Cwd: cwd, Worktree: o.Worktree,
 			Result: r.resultPath(o.Name), Status: "spawned", Started: time.Now(),
 			FallbackOf: o.Fallback, Tried: append(slices.Clone(o.Tried), m.Key), TriedAccounts: triedAcc,
 		}
 		w.Branch, w.WorktreeAuto, w.WorktreeBase, w.WorktreeStart = wt.Branch, wt.Auto, wt.Base, wt.Start
 		// Record the pane before anything else can fail.
+		var warningFamily string
 		if err := withRun(r.ID, func(r *Run) error {
 			if err := retireName(r, o.Name); err != nil {
 				return err
@@ -394,7 +423,14 @@ func spawn(o spawnOpts) (*Worker, error) {
 			if tab != "" && tab != r.Tab && !slices.Contains(r.OverflowTabs, tab) {
 				r.OverflowTabs = append(r.OverflowTabs, tab)
 			}
-			r.event("spawn %s key=%s role=%s pane=%s account=%s", w.Name, w.Key, w.Role, w.Pane, w.Account)
+			reason := ""
+			if w.Reason != "" {
+				reason = fmt.Sprintf(" reason=%q", w.Reason)
+			}
+			r.event("spawn %s key=%s role=%s pane=%s account=%s%s", w.Name, w.Key, w.Role, w.Pane, w.Account, reason)
+			if o.Fallback == "" && producerRole(w.Role) && sameFamilyProducers(r) {
+				warningFamily = r.HeadFamily
+			}
 			return nil
 		}); err != nil {
 			if backend() == "app" {
@@ -413,6 +449,9 @@ func spawn(o spawnOpts) (*Worker, error) {
 				return nil
 			})
 			return nil, "", err
+		}
+		if warningFamily != "" {
+			fmt.Fprintf(os.Stderr, "orch: warning: every producer in this run shares the Head family (%s); choose the family by contract fit, not by the Head's own family\n", warningFamily)
 		}
 		// A layout that cannot be restored stops the spawn (and removes the new pane).
 		if err := normalizeOwnedLayouts(head); err != nil {
@@ -724,6 +763,7 @@ func prompt(runFlag, name, contractFile string, wait bool, timeoutMS int) error 
 		if err := validateContract(string(body)); err != nil {
 			return err
 		}
+		warnUnfilledPlan(w, string(body), os.Stderr)
 		abs, _ := filepath.Abs(source)
 		if abs != dest {
 			if err := os.WriteFile(dest, body, 0600); err != nil {

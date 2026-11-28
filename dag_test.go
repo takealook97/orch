@@ -26,11 +26,11 @@ func dagRunFixture(t *testing.T, yamlText string, contracts ...string) *Run {
 
 const goodDag = `nodes:
   - {name: recon, model: codex-low-h, role: recon, purpose: explore}
-  - {name: impl-a, model: codex-high-m, role: produce, purpose: impl, needs: [recon]}
-  - {name: impl-b, model: claude-high-m, role: produce, purpose: hard-impl, needs: [recon]}
+  - {name: impl-a, model: codex-high-m, role: produce, reason: exercise DAG behavior, purpose: impl, needs: [recon]}
+  - {name: impl-b, model: claude-high-m, role: produce, reason: exercise DAG behavior, purpose: hard-impl, needs: [recon]}
   - {name: mech-a, model: codex-low-h, role: verify-mech, needs: [impl-a]}
   - {name: crit-a, model: claude-medium-m, role: verify-critical, reviews: [impl-a], needs: [mech-a]}
-  - {name: crit-b, model: codex-high-m, role: verify-critical, reviews: [impl-b]}
+  - {name: crit-b, model: codex-high-m, role: verify-critical, reason: exercise DAG behavior, reviews: [impl-b]}
   - {name: docs, model: claude-medium-m, role: produce, purpose: docs}
 `
 
@@ -52,12 +52,12 @@ func TestDagValidateGood(t *testing.T) {
 func TestDagValidateRejects(t *testing.T) {
 	bad := `nodes:
   - {name: a, model: gpt-5, role: produce, needs: [c]}
-  - {name: b, model: codex-high-m, role: produce, needs: [a]}
-  - {name: c, model: codex-high-m, role: produce, needs: [b]}
+  - {name: b, model: codex-high-m, role: produce, reason: exercise DAG behavior, needs: [a]}
+  - {name: c, model: codex-high-m, role: produce, reason: exercise DAG behavior, needs: [b]}
   - {name: crit, model: codex-low-h, role: verify-critical, reviews: [b]}
   - {name: adv, model: gemini-medium-m, role: verify-adversarial, reviews: [b]}
   - {name: neu, model: gemini-medium-m, role: verify-neutral}
-  - {name: nocontract, model: codex-high-m, role: produce, contract: contracts/missing.md}
+  - {name: nocontract, model: codex-high-m, role: produce, reason: exercise DAG behavior, contract: contracts/missing.md}
 `
 	r := dagRunFixture(t, bad, "a", "b", "c", "crit", "adv", "neu")
 	d, _ := loadDag(r)
@@ -127,8 +127,8 @@ func TestDagCheckResolvesAuthorFamily(t *testing.T) {
 	}
 	y := `nodes:
   - {name: same, model: claude-medium-m, role: verify-critical, author_family: [head]}
-  - {name: typo, model: codex-high-m, role: verify-critical, author_family: [bogus]}
-  - {name: ok, model: codex-high-m, role: verify-critical, author_family: [head]}
+  - {name: typo, model: codex-high-m, role: verify-critical, reason: exercise DAG behavior, author_family: [bogus]}
+  - {name: ok, model: codex-high-m, role: verify-critical, reason: exercise DAG behavior, author_family: [head]}
 `
 	r := dagRunFixture(t, y, "same", "typo", "ok")
 	d, _ := loadDag(r)
@@ -140,7 +140,7 @@ func TestDagCheckResolvesAuthorFamily(t *testing.T) {
 
 func TestDagValidateInlineNodes(t *testing.T) {
 	y := `nodes:
-  - {name: impl, model: codex-high-m, role: produce, purpose: impl}
+  - {name: impl, model: codex-high-m, role: produce, reason: exercise DAG behavior, purpose: impl}
   - {name: gate, run: "go test ./...", role: verify-mech, needs: [impl]}
   - {name: crit, model: claude-medium-m, role: verify-critical, reviews: [impl], needs: [gate], pane: false}
   - {name: gated, model: codex-low-h, run: "true", role: verify-mech}
@@ -205,7 +205,7 @@ func TestDagInlineCriticSeesLaterWorkerAndOwnership(t *testing.T) {
 {"result":"no defects\nstatus: done"}
 J`)
 	y := `nodes:
-  - {name: impl, model: codex-high-m, role: produce, purpose: impl}
+  - {name: impl, model: codex-high-m, role: produce, reason: exercise DAG behavior, purpose: impl}
   - {name: crit, model: claude-medium-m, role: verify-critical, reviews: [impl], pane: false}
 `
 	r := dagRunFixture(t, y, "impl", "crit")

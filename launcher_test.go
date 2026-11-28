@@ -141,7 +141,7 @@ func TestCRSpawnLifecycle(t *testing.T) {
 				}
 				return f.run(args...)
 			}
-			w, err := spawn(spawnOpts{Run: r.ID, Key: "codex-high-m", Name: "cr-worker", Role: roleProduce})
+			w, err := spawn(spawnOpts{Run: r.ID, Key: "codex-high-m", Reason: "exercise spawn behavior", Name: "cr-worker", Role: roleProduce})
 			if mode == "ready" {
 				if err != nil || w.Account != "cr" || !ran || !renamed || gets < 3 {
 					t.Fatalf("startup: %+v %v ran=%v renamed=%v gets=%d", w, err, ran, renamed, gets)

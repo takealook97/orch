@@ -364,6 +364,17 @@ func saveTail(r *Run, w *Worker, text string) string {
 	return p
 }
 
+func fallbackModelReason(reason, previousKey, nextKey string) string {
+	if !mediumReasonKey(nextKey) || canonicalModelKey(nextKey) == canonicalModelKey(previousKey) {
+		return reason
+	}
+	suffix := "fallback from " + previousKey
+	if reason == "" {
+		return suffix
+	}
+	return reason + "; " + suffix
+}
+
 // doFallback replaces a failed worker: same key on another account when an account hook exists,
 // otherwise the next key of the purpose chain that still satisfies the lane constraints.
 func doFallback(runID, name, reason string) (string, error) {
@@ -498,7 +509,8 @@ func replaceWorker(runID, name, reason string, sameKindSpent, confirmedCapacity 
 	}
 	newName := fallbackName(r, name)
 	nw, err := spawn(spawnOpts{
-		Run: runID, Key: key, Name: newName, Role: w.Role, Purpose: w.Purpose, Reviews: w.Reviews,
+		Reason: fallbackModelReason(w.Reason, w.Key, key),
+		Run:    runID, Key: key, Name: newName, Role: w.Role, Purpose: w.Purpose, Reviews: w.Reviews,
 		AuthorFamilies: nil, Cwd: w.Cwd, Worktree: w.Worktree, Account: account, Exclude: exclude,
 		Tried: tried, TriedAccounts: exclude, Fallback: name,
 	})
