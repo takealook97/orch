@@ -226,6 +226,45 @@ func frontierKey(key string) bool {
 	return strings.HasSuffix(key, "-top-h") || strings.HasSuffix(key, "-top-m")
 }
 
+// Frontier keys are reasoning-only: these roles and purposes are refused for them.
+var (
+	frontierRefusedRoles    = []string{roleProduce, roleIntegrate}
+	frontierRefusedPurposes = []string{"mech-impl", "impl", "hard-impl", "integrate"}
+)
+
+// checkFrontierUse refuses a frontier key for implementation or integration work.
+// Empty role or purpose values are not matched.
+func checkFrontierUse(key, role, purpose string) error {
+	key = canonicalModelKey(key)
+	if !frontierKey(key) {
+		return nil
+	}
+	var what string
+	switch {
+	case role != "" && slices.Contains(frontierRefusedRoles, role):
+		what = fmt.Sprintf("role %q", role)
+	case purpose != "" && slices.Contains(frontierRefusedPurposes, purpose):
+		what = fmt.Sprintf("purpose %q", purpose)
+	default:
+		return nil
+	}
+	return fmt.Errorf("frontier key %s is reasoning-only (design, analysis, review): refused for %s; use %s", key, what, frontierSuggestion(purpose))
+}
+
+// frontierDoError refuses orch do, which is always write execution, for a frontier key.
+func frontierDoError(key string) error {
+	return fmt.Errorf("frontier key %s is reasoning-only (design, analysis, review): refused for orch do; use claude-high-m (unresolved reasoning) or claude-high-l (complete plan); orch do is write execution, so use orch ask or a design or review pane for frontier reasoning", canonicalModelKey(key))
+}
+
+func frontierSuggestion(purpose string) string {
+	for _, k := range chains[purpose] {
+		if !frontierKey(canonicalModelKey(k)) {
+			return k
+		}
+	}
+	return "claude-high-m (unresolved reasoning) or claude-high-l (complete plan)"
+}
+
 func fallbackModelIdentity(m Model) (string, error) {
 	id, err := modelID(m)
 	if m.Kind == "claude" {

@@ -225,6 +225,9 @@ func newTaskIn(id, kind, key, text, cwd string) (*Task, error) {
 		if err != nil {
 			return nil, err
 		}
+		if kind == "do" && frontierKey(m.Key) {
+			return nil, frontierDoError(m.Key)
+		}
 		resolvedID, err = modelID(m)
 		if err != nil {
 			return nil, err
@@ -654,6 +657,13 @@ func runTaskWithProviderStop(t *Task, stop *providerStop) (retErr error) {
 	if err != nil {
 		t.Status = "failed"
 		return err
+	}
+	// A do task queued by an older binary never passed the registration gate.
+	if t.Kind == "do" && frontierKey(m.Key) {
+		t.Status = "failed"
+		refusal := frontierDoError(m.Key)
+		t.Note = refusal.Error()
+		return refusal
 	}
 	m, t.ModelID, _, err = freezeModel(m)
 	if err != nil {
@@ -1156,6 +1166,10 @@ func taskCommand(kind string, args []string, stdout, stderr io.Writer) int {
 	m, err := modelByKey(*key)
 	if err != nil {
 		fmt.Fprintln(stderr, "orch:", err)
+		return 1
+	}
+	if kind == "do" && frontierKey(m.Key) {
+		fmt.Fprintln(stderr, "orch:", frontierDoError(m.Key))
 		return 1
 	}
 	if kind == "do" && strings.TrimSpace(strings.Join(own, ",")) == "" {

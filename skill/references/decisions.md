@@ -232,3 +232,9 @@ Review hardening: a nudge records `nudged_at`, and neither loop nudges again ins
 ## D26. Evidence before new Head guards (2026-11-09)
 
 Head-guard rules are added only for an observed incident. Known gaps stay documented, not chased with speculative restrictions. Use local `orch stats` evidence before choosing keys for repeated work, and generate review contracts from the diff and acceptance criteria rather than rewriting review boilerplate.
+
+## D27. Frontier keys are reasoning-only (2026-11-28)
+
+orch refuses frontier keys (`claude-top-*`, `codex-top-*`) for the produce and integrate roles, the `mech-impl`, `impl`, `hard-impl` and `integrate` purposes, and `orch do`. The gate runs wherever a worker or task is started or planned: spawn, `orch contract new`, DAG validation and inline DAG nodes, `orch do`, playbook validation, fallback and respawn. Wait, collect, merge, close, status and report are not gated, so workers recorded earlier finish normally. There is no override. A user request for a stronger model applies to design, analysis and review lanes and never moves implementation onto a frontier key.
+
+Reason: a Head read a request to use a strong model as permission to run a frontier key as a hard-impl producer, which then spent a long session on implementation, integration and repeated checks that Opus-tier keys handle.

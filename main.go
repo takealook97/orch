@@ -408,6 +408,9 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if _, err := modelByKey(*key); err != nil {
 			return fail(err)
 		}
+		if err := checkFrontierUse(*key, *role, ""); err != nil {
+			return fail(err)
+		}
 		id, err := resolveRun(*runFlag)
 		if err != nil {
 			return fail(err)

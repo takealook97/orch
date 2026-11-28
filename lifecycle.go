@@ -466,6 +466,12 @@ func replaceWorker(runID, name, reason string, sameKindSpent, confirmedCapacity 
 		}
 		key = m.Key
 	}
+	if err := checkFrontierUse(key, w.Role, w.Purpose); err != nil {
+		if serr := setStatus(runID, name, "blocked"); serr != nil {
+			return "", serr
+		}
+		return "", fmt.Errorf("%s: %w", name, err)
+	}
 	if account == "cr" {
 		next, err := modelByKey(key)
 		if err != nil {

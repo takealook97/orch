@@ -116,6 +116,7 @@ func validateDag(r *Run, d Dag) []string {
 	if len(d.Nodes) == 0 {
 		bad("no nodes")
 	}
+	doneNodes := savedDoneNodes(r)
 	seen := map[string]bool{}
 	for _, n := range d.Nodes {
 		if !nameRE.MatchString(n.Name) {
@@ -164,6 +165,16 @@ func validateDag(r *Run, d Dag) []string {
 			if _, ok := chains[n.Purpose]; !ok {
 				bad("%s: unknown purpose %q", n.Name, n.Purpose)
 			}
+		}
+		nodePurpose := n.Purpose
+		if nodePurpose == "" {
+			if _, ok := chains[n.Role]; ok {
+				nodePurpose = n.Role
+			}
+		}
+		// A node already saved as done never starts again, so it is exempt.
+		if err := checkFrontierUse(m.Key, n.Role, nodePurpose); err != nil && !doneNodes[n.Name] {
+			bad("%s: %v", n.Name, err)
 		}
 		body, err := os.ReadFile(filepath.Join(r.dir(), n.Contract))
 		if err != nil {
@@ -282,6 +293,26 @@ func criticalLength(d Dag) map[string]int {
 		depth(n.Name)
 	}
 	return memo
+}
+
+// savedDoneNodes returns the nodes the saved DAG state records as done.
+// A missing or unreadable state file means no node is done.
+func savedDoneNodes(r *Run) map[string]bool {
+	done := map[string]bool{}
+	data, err := os.ReadFile(dagStatePath(r))
+	if err != nil {
+		return done
+	}
+	var st dagState
+	if json.Unmarshal(data, &st) != nil {
+		return done
+	}
+	for name, ns := range st.Nodes {
+		if ns != nil && ns.Status == "done" {
+			done[name] = true
+		}
+	}
+	return done
 }
 
 func dagStatePath(r *Run) string { return filepath.Join(r.dir(), "dag-state.json") }

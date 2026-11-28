@@ -43,6 +43,15 @@ func startInline(runID string, d Dag, st *dagState, n *DagNode, budget time.Dura
 	if err != nil {
 		return err
 	}
+	inlinePurpose := n.Purpose
+	if inlinePurpose == "" {
+		if _, ok := chains[n.Role]; ok {
+			inlinePurpose = n.Role
+		}
+	}
+	if err := checkFrontierUse(m.Key, n.Role, inlinePurpose); err != nil {
+		return err
+	}
 	authors, critics, err := inlineLane(r, d, st, n, m)
 	if err != nil {
 		return err

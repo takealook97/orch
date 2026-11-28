@@ -192,6 +192,9 @@ func spawn(o spawnOpts) (*Worker, error) {
 	} else if _, ok := chains[o.Role]; ok {
 		o.Purpose = o.Role
 	}
+	if err := checkFrontierUse(m.Key, o.Role, o.Purpose); err != nil {
+		return nil, err
+	}
 	release := func() {}
 	committed := false
 	defer func() {

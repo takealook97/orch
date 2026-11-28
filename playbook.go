@@ -86,6 +86,17 @@ func validatePlaybook(p Playbook) []string {
 				bad("%s.%s %q is not a catalog key", name, field, ref)
 			}
 		}
+		stageRole := ""
+		if name == "produce" || name == "integrate" {
+			stageRole = name
+		}
+		for field, ref := range map[string]string{"model": st.Model, "escalate_to": st.EscalateTo, "mechanics": st.Mechanics} {
+			for _, alt := range strings.Split(ref, "|") {
+				if err := checkFrontierUse(strings.TrimSpace(alt), stageRole, st.Purpose); err != nil {
+					bad("%s.%s: %v", name, field, err)
+				}
+			}
+		}
 		if st.Purpose != "" {
 			if _, ok := chains[st.Purpose]; !ok {
 				bad("%s.purpose %q is not in a fallback chain", name, st.Purpose)
