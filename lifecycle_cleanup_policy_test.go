@@ -54,6 +54,53 @@ func cleanupFixtureTask(t *testing.T, r *Run, w *Worker) *Task {
 	return task
 }
 
+func TestCloseRunMissingWorktreeWorker(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		missing bool
+		closed  bool
+	}{
+		{name: "closed and missing", missing: true, closed: true},
+		{name: "closed and present", closed: true},
+		{name: "unverified and missing", missing: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, root, _ := worktreeFixture(t)
+			w := &Worker{
+				Name: "impl", Status: "failed", Terminal: "retained-terminal",
+				Worktree: filepath.Join(root, "worker"), Branch: "orch/missing",
+				WorktreeBase: root, WorktreeAuto: true,
+			}
+			w.Cwd = w.Worktree
+			if tc.closed {
+				w.Closed = time.Now()
+			}
+			if !tc.missing {
+				if err := os.Mkdir(w.Worktree, 0700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			r.Workers = []*Worker{w}
+			saveFixture(t, r)
+
+			notes, err := closeRun(r.ID, true)
+			fresh := mustLoad(t, r.ID)
+			if tc.missing && tc.closed {
+				if err != nil || fresh.Status != "closed" || fresh.EndRequested || fresh.worker(w.Name).Worktree != "" {
+					t.Fatalf("expected closed run and cleared worktree, got status=%s end_requested=%t worker=%+v: %v %v",
+						fresh.Status, fresh.EndRequested, fresh.worker(w.Name), notes, err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), "writer live or unverified") ||
+				fresh.Status != "active" || !fresh.EndRequested || fresh.worker(w.Name).Worktree != w.Worktree {
+				t.Fatalf("expected deferred cleanup, got status=%s end_requested=%t worker=%+v: %v %v",
+					fresh.Status, fresh.EndRequested, fresh.worker(w.Name), notes, err)
+			}
+		})
+	}
+}
+
 func TestCloseRunKeepsUnverifiedMissingWorktreeTask(t *testing.T) {
 	for _, state := range []string{"running", "done", "missing", "corrupt", "inconsistent"} {
 		t.Run(state, func(t *testing.T) {

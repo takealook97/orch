@@ -442,6 +442,7 @@ type worktreeEntry struct {
 	Name, Cwd                 string
 	Dir, Branch, Base, Commit *string
 	Auto, Committed, Merged   *bool
+	Worker                    *Worker
 	Task                      *Task
 	Busy                      bool
 }
@@ -452,15 +453,28 @@ func worktreeEntries(r *Run) []worktreeEntry {
 	var out []worktreeEntry
 	for _, w := range r.Workers {
 		if w != nil && w.Branch != "" {
-			out = append(out, worktreeEntry{w.Name, w.Cwd, &w.Worktree, &w.Branch, &w.WorktreeBase, &w.Commit, &w.WorktreeAuto, &w.Committed, &w.Merged, nil, (w.Pane != "" || w.Terminal != "") && w.Status != "closed" && w.Status != "lost"})
+			out = append(out, worktreeEntry{w.Name, w.Cwd, &w.Worktree, &w.Branch, &w.WorktreeBase, &w.Commit, &w.WorktreeAuto, &w.Committed, &w.Merged, w, nil, worktreeWorkerMayWrite(w)})
 		}
 	}
 	for _, t := range r.Tasks {
 		if t != nil && t.Branch != "" {
-			out = append(out, worktreeEntry{t.ID, t.Cwd, &t.Worktree, &t.Branch, &t.WorktreeBase, &t.Commit, &t.WorktreeAuto, &t.Committed, &t.Merged, t, func() bool { live, _ := taskWriterLive(r.ID, t); return live }()})
+			out = append(out, worktreeEntry{t.ID, t.Cwd, &t.Worktree, &t.Branch, &t.WorktreeBase, &t.Commit, &t.WorktreeAuto, &t.Committed, &t.Merged, nil, t, func() bool { live, _ := taskWriterLive(r.ID, t); return live }()})
 		}
 	}
 	return out
+}
+
+func worktreeWorkerMayWrite(w *Worker) bool {
+	return (w.Pane != "" || w.Terminal != "") && w.Status != "closed" && w.Status != "lost"
+}
+
+// closeWorker can retain a terminal ID and the final outcome after clearing the pane.
+func closedWorkerWorktreeMissing(w *Worker, dir string) bool {
+	if w == nil || dir == "" || dir != w.Worktree || w.Pane != "" || w.Closed.IsZero() {
+		return false
+	}
+	_, err := os.Lstat(dir)
+	return errors.Is(err, os.ErrNotExist)
 }
 
 var (
@@ -620,7 +634,7 @@ func recordedBranchExists(base, ref string) (bool, error) {
 }
 
 func removeWorktree(runID string, e worktreeEntry, out io.Writer, writerCheck func(string) error) error {
-	if e.Busy {
+	if e.Busy && !closedWorkerWorktreeMissing(e.Worker, *e.Dir) {
 		return errWorktreeWriter
 	}
 	if e.Task != nil && cleanupTaskWriterLive(runID, e.Task) {
@@ -691,6 +705,9 @@ func removeWorktree(runID string, e worktreeEntry, out io.Writer, writerCheck fu
 				return fmt.Errorf("%w: missing checkout registration has a branch mismatch", errWorktreeRetained)
 			}
 		} else {
+			if e.Busy {
+				return errWorktreeWriter
+			}
 			if recovered {
 				return fmt.Errorf("%w: branch is still registered to a checkout at %q", errWorktreeRetained, dir)
 			}
@@ -778,8 +795,8 @@ func cleanupWriterCheck(runs []*Run, checkPanes bool) func(string) error {
 		}
 		for _, r := range runs {
 			for _, w := range r.Workers {
-				if w == nil || w.Pane == "" && w.Terminal == "" || w.Status == "closed" || w.Status == "lost" ||
-					!inside(dir, w.Cwd) && !inside(dir, w.Worktree) {
+				if w == nil || !worktreeWorkerMayWrite(w) ||
+					!inside(dir, w.Cwd) && !inside(dir, w.Worktree) || closedWorkerWorktreeMissing(w, dir) {
 					continue
 				}
 				if !checkPanes || w.Pane == "" && runBackend(r) != "app" {
