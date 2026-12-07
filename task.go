@@ -685,8 +685,11 @@ func runTaskWithProviderStop(t *Task, stop *providerStop) (retErr error) {
 		t.Status = "failed"
 		return err
 	}
-	acc, err := pickAccount(t.Account, m.Kind, nil)
-	if err != nil {
+	var acc Account
+	accountNote := ""
+	if t.Account == "auto" {
+		acc, accountNote = autoAccount(m.Kind, nil)
+	} else if acc, err = pickAccount(t.Account, m.Kind, nil); err != nil {
 		t.Status = "failed"
 		return err
 	}
@@ -703,9 +706,32 @@ func runTaskWithProviderStop(t *Task, stop *providerStop) (retErr error) {
 		return err
 	}
 	env := append(os.Environ(), "ORCH_ROLE=worker", "ORCH_RUN="+t.Run, "ORCH_WORKER="+t.ID, "ORCH_MODEL="+t.Key)
-	env = append(env, acc.Env...)
+	baseEnv := env
+	env = append(append([]string{}, baseEnv...), acc.Env...)
 	budget := time.Duration(t.TimeoutMS) * time.Millisecond
 	res, raw, err := runTaskAttempts(t, m, args, env, budget, start, answerPath)
+	// Rotate once to another account when the chosen login is rejected.
+	if err == nil && !res.Interrupted && (t.Account == "auto" || t.Account == "hook") && acc.Label != "same" && acc.Label != "default" && authFailure(string(raw)) {
+		var next Account
+		var perr error
+		if t.Account == "auto" {
+			next, accountNote = autoAccount(m.Kind, []string{acc.Label})
+			if next.Label == "same" || next.Label == "default" {
+				perr = errors.New(accountNote)
+			}
+		} else {
+			next, perr = hookAccount(m.Kind, []string{acc.Label})
+		}
+		if perr == nil {
+			accountNote = "account rotated after authentication failure: " + acc.Label + " -> " + next.Label
+			acc = next
+			env = append(append([]string{}, baseEnv...), acc.Env...)
+			res, raw, err = runTaskAttempts(t, m, args, env, budget, start, answerPath)
+		}
+	}
+	if accountNote != "" && t.Note == "" {
+		t.Note = accountNote
+	}
 	t.ExitCode = res.Code
 	if err != nil {
 		t.Status = "failed"
@@ -1113,7 +1139,7 @@ func taskCommand(kind string, args []string, stdout, stderr io.Writer) int {
 	noWorktree := fs.Bool("no-worktree", false, "disable automatic writer isolation")
 	background := fs.Bool("background", false, "run in background")
 	timeout := fs.Int("timeout", 0, "milliseconds")
-	account := fs.String("account", "same", "same|hook")
+	account := fs.String("account", "auto", "auto|same|hook")
 	asJSON := fs.Bool("json", false, "JSON output")
 	maxLines := fs.Int("max-lines", 40, "test excerpt lines")
 	var servesFlag, fixOf, reason string

@@ -38,7 +38,7 @@ Thirty-hour `/goal` sessions can grow through open-ended goal text, repeated rev
 ## Changes from the design doc
 
 1. **`orch` is a standalone tool that does not depend on cr code** (per user instruction).
-   - By default, the account is `same`: it passes the Head's login variables (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `CR_CODEX_NO_DAEMON`) to a worker of the same provider.
+   - For `--account same`, orch passes the Head's login variables (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `CR_CODEX_NO_DAEMON`) to a worker of the same provider.
    - To switch accounts, wire in the optional external command `ORCH_ACCOUNT_CMD <kind> <exclude-label>`. It returns `KEY=VALUE` lines and `LABEL=`. Hook cr into this connection point if you want to use it.
 2. **Layout: the Head takes the full-height left third** (previously half). Workers stack top to bottom at equal height in the right two-thirds column. If a tab has a pane `orch` did not create, spawn stops (I6).
 3. **A finished pane is always closed immediately.**

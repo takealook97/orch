@@ -6,7 +6,7 @@ account protocol:  orch-account-cr <kind> <comma-separated excluded labels>
   stdout: KEY=VALUE lines for the worker pane, plus LABEL=<id>; exit 1 if no account fits.
 
 Enable:  export ORCH_ACCOUNT_CMD=~/.claude/skills/orch/scripts/orch-account-cr
-Default same inherits the Head login; this adapter is used only by the optional hook.
+One-off ask/do default to auto, which uses this adapter when a cr registry exists.
 Pick:    usable accounts (state ready, 5h and weekly remaining > 0). With custom
 priority, nonzero rank ascending (zero/missing last), then email local part and full
 email; capacity mode does not affect this order. Other priorities keep the legacy
