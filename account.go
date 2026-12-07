@@ -3,10 +3,12 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 // Account selection is independent of any particular account manager.
@@ -90,13 +92,67 @@ func authFailure(raw string) bool {
 	for _, marker := range []string{
 		"401 unauthorized", "token_revoked", "refresh token was revoked",
 		"please log out and sign in again", "invalid api key", "please run /login",
-		"oauth token has expired",
+		"oauth token has expired", `"status":401`,
 	} {
 		if strings.Contains(low, marker) {
 			return true
 		}
 	}
+	return strings.Contains(low, "refresh token") && strings.Contains(low, "revoked")
+}
+
+// authFailureLines looks for login rejections only in error signals: error
+// events of the JSON stream and plain (non-JSON) log lines. Answer events are
+// skipped so a reply that merely mentions "401 Unauthorized" does not count.
+func authFailureLines(raw []byte) bool {
+	for _, line := range bytes.Split(raw, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if len(line) == 0 {
+			continue
+		}
+		var ev map[string]any
+		if line[0] != '{' || json.Unmarshal(line, &ev) != nil {
+			if authFailure(string(line)) {
+				return true
+			}
+			continue
+		}
+		typ, _ := ev["type"].(string)
+		sub, _ := ev["subtype"].(string)
+		isErr, _ := ev["is_error"].(bool)
+		if typ != "error" && typ != "turn.failed" && !isErr && !strings.HasPrefix(sub, "error") {
+			continue
+		}
+		if st, ok := ev["status"].(float64); ok && st == 401 {
+			return true
+		}
+		for _, k := range []string{"message", "error", "result"} {
+			text := ""
+			switch v := ev[k].(type) {
+			case string:
+				text = v
+			case map[string]any:
+				b, _ := json.Marshal(v)
+				text = string(b)
+			}
+			if text != "" && (authFailure(text) || strings.Contains(strings.ToLower(text), "unauthorized")) {
+				return true
+			}
+		}
+	}
 	return false
+}
+
+// shouldRotateAccount reports whether a finished attempt failed on a rejected
+// login and there is still budget left for one attempt on another account.
+func shouldRotateAccount(res execResult, raw []byte, mode, label string, elapsed, budget time.Duration) bool {
+	if res.Interrupted || res.Timed || res.Code == 0 {
+		return false
+	}
+	if mode != "auto" && mode != "hook" || label == "same" || label == "default" {
+		return false
+	}
+	return authFailureLines(raw) && elapsed < budget
 }
 
 func hookAccountWith(cmdline, kind string, exclude []string) (Account, error) {

@@ -711,7 +711,9 @@ func runTaskWithProviderStop(t *Task, stop *providerStop) (retErr error) {
 	budget := time.Duration(t.TimeoutMS) * time.Millisecond
 	res, raw, err := runTaskAttempts(t, m, args, env, budget, start, answerPath)
 	// Rotate once to another account when the chosen login is rejected.
-	if err == nil && !res.Interrupted && (t.Account == "auto" || t.Account == "hook") && acc.Label != "same" && acc.Label != "default" && authFailure(string(raw)) {
+	if err == nil && shouldRotateAccount(res, raw, t.Account, acc.Label, 0, 1) && !shouldRotateAccount(res, raw, t.Account, acc.Label, time.Since(start), budget) {
+		accountNote = "account rotation skipped: no time left"
+	} else if err == nil && shouldRotateAccount(res, raw, t.Account, acc.Label, time.Since(start), budget) {
 		var next Account
 		var perr error
 		if t.Account == "auto" {
@@ -726,6 +728,8 @@ func runTaskWithProviderStop(t *Task, stop *providerStop) (retErr error) {
 			accountNote = "account rotated after authentication failure: " + acc.Label + " -> " + next.Label
 			acc = next
 			env = append(append([]string{}, baseEnv...), acc.Env...)
+			// The first attempt's answer file must not mask the retry's outcome.
+			_ = os.Remove(answerPath)
 			res, raw, err = runTaskAttempts(t, m, args, env, budget, start, answerPath)
 		}
 	}

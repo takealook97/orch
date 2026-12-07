@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func isolateAutoAccount(t *testing.T) string {
@@ -109,5 +110,44 @@ func TestAccountTaskFlagDefaultsToAuto(t *testing.T) {
 	}
 	if !bytes.Contains(src, []byte(`fs.String("account", "auto", "auto|same|hook")`)) {
 		t.Fatal("one-off task account default is not auto")
+	}
+}
+
+func TestAccountAuthFailureLines(t *testing.T) {
+	cases := []struct {
+		raw  string
+		want bool
+	}{
+		{`{"type":"item.completed","item":{"type":"agent_message","text":"saw 401 Unauthorized"}}`, false},
+		{`{"type":"error","message":"stream error: Your refresh token was revoked"}`, true},
+		{`{"type":"error","status":401,"message":"Unauthorized"}`, true},
+		{`{"type":"item.completed","item":{"type":"agent_message","text":"token_revoked"}}`, false},
+		{"2026-12-07 ERROR 401 Unauthorized", true},
+		{`{"type":"result","subtype":"success","is_error":false,"result":"401 Unauthorized"}`, false},
+	}
+	for _, c := range cases {
+		if got := authFailureLines([]byte(c.raw)); got != c.want {
+			t.Errorf("authFailureLines(%q) = %v, want %v", c.raw, got, c.want)
+		}
+	}
+}
+
+func TestAccountShouldRotate(t *testing.T) {
+	bad := []byte(`{"type":"error","status":401,"message":"Unauthorized"}`)
+	answer := []byte(`{"type":"assistant","message":"401 Unauthorized"}` + "\n" + "401 Unauthorized")
+	if shouldRotateAccount(execResult{Code: 0}, answer, "auto", "a", 0, time.Minute) {
+		t.Error("rotated after a successful exit")
+	}
+	if !shouldRotateAccount(execResult{Code: 1}, bad, "auto", "a", 0, time.Minute) {
+		t.Error("did not rotate on auth error")
+	}
+	if shouldRotateAccount(execResult{Code: 1, Timed: true}, bad, "auto", "a", 0, time.Minute) {
+		t.Error("rotated after timeout")
+	}
+	if shouldRotateAccount(execResult{Code: 1}, bad, "hook", "a", time.Minute, time.Minute) {
+		t.Error("rotated with no budget left")
+	}
+	if shouldRotateAccount(execResult{Code: 1}, bad, "auto", "default", 0, time.Minute) {
+		t.Error("rotated the default account")
 	}
 }
