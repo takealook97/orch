@@ -136,7 +136,8 @@ func TestScopeDeadRunningTaskWithoutHeartbeatAttributedBeforeWait(t *testing.T) 
 	if err := withRun(r.ID, func(x *Run) error { x.Tasks = append(x.Tasks, task); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	worker := &Worker{Name: "p", Role: "produce", Cwd: cwd, Status: "closed", Prompted: now.Add(-2 * time.Minute)}
+	// The producer starts two minutes after the task, not at the same instant.
+	worker := &Worker{Name: "p", Role: "produce", Cwd: cwd, Status: "closed", Prompted: task.Started.Add(2 * time.Minute)}
 	addScopeWorker(t, r.ID, worker, "- base commit: none\n- Owned files (glob): owned.txt\n")
 	if err := os.WriteFile(filepath.Join(cwd, "foreign.txt"), []byte("task output"), 0600); err != nil {
 		t.Fatal(err)
@@ -159,6 +160,7 @@ func TestScopeZeroLengthDeadTaskRecordGetsBoundedWindow(t *testing.T) {
 		want    bool
 	}{
 		{"recent zero-length record", -3 * time.Minute, func(s time.Time) time.Time { return s }, true},
+		// The producer starts long after the task's limit ran out.
 		{"old zero-length record", -72 * time.Hour, func(s time.Time) time.Time { return s }, false},
 		{"normal finished task unaffected", -3 * time.Minute, func(s time.Time) time.Time { return s.Add(time.Second) }, false},
 	}
@@ -181,7 +183,11 @@ func TestScopeZeroLengthDeadTaskRecordGetsBoundedWindow(t *testing.T) {
 			if err := withRun(r.ID, func(x *Run) error { x.Tasks = append(x.Tasks, task); return nil }); err != nil {
 				t.Fatal(err)
 			}
-			worker := &Worker{Name: "p", Role: "produce", Cwd: cwd, Status: "closed", Prompted: now.Add(-2 * time.Minute)}
+			prompted := started.Add(2 * time.Minute)
+			if c.started < -time.Hour {
+				prompted = now.Add(-2 * time.Minute)
+			}
+			worker := &Worker{Name: "p", Role: "produce", Cwd: cwd, Status: "closed", Prompted: prompted}
 			addScopeWorker(t, r.ID, worker, "- base commit: none\n- Owned files (glob): owned.txt\n")
 			if err := os.WriteFile(filepath.Join(cwd, "foreign.txt"), []byte("x"), 0600); err != nil {
 				t.Fatal(err)
@@ -272,25 +278,36 @@ func TestQuotaProfileRelativeAndSymlink(t *testing.T) {
 // so a slow probe cannot stretch readiness past ReadyTimeout.
 func TestAppWaitReadyInventoryProbeBounded(t *testing.T) {
 	appTest(t)
-	timings.ReadyTimeout = 30 * time.Millisecond
-	timings.ReadyPoll = 2 * time.Millisecond
+	timings.ReadyTimeout = 500 * time.Millisecond
+	timings.ReadyPoll = time.Millisecond
+	var mu sync.Mutex
+	var seen []time.Time
+	var upper time.Time
+	// The upper clock read happens inside the first stubbed command call: appWaitReady has
+	// already fixed its deadline by then, so the deadline cannot be later than upper+timeout.
+	markUpper := func() {
+		if upper.IsZero() {
+			upper = time.Now()
+		}
+	}
 	hcRun = func(args ...string) ([]byte, error) {
+		mu.Lock()
+		markUpper()
+		mu.Unlock()
 		if args[0] == "get" {
 			return nil, errHCNotFound
 		}
 		return []byte(`{}`), nil
 	}
-	var mu sync.Mutex
-	var seen []time.Time
 	appRunBounded = func(deadline time.Time, args ...string) ([]byte, error) {
 		mu.Lock()
+		markUpper()
 		seen = append(seen, deadline)
 		mu.Unlock()
 		return []byte(`{"spaces":[{"id":"s","tabs":[{"id":"t","terminals":[{"terminal":"other","pane":"p"}]}]}]}`), nil
 	}
-	start := time.Now()
+	lower := time.Now()
 	err := appWaitReady("tw", "/cwd")
-	latest := time.Now().Add(timings.ReadyTimeout) // the readiness deadline cannot be later than this
 	if err == nil {
 		t.Fatal("readiness succeeded without a terminal")
 	}
@@ -299,11 +316,28 @@ func TestAppWaitReadyInventoryProbeBounded(t *testing.T) {
 	if len(seen) == 0 {
 		t.Fatalf("the inventory probe never ran; err %v", err)
 	}
-	earliest := start.Add(timings.ReadyTimeout)
+	earliest, latest := lower.Add(timings.ReadyTimeout), upper.Add(timings.ReadyTimeout)
 	for _, d := range seen {
 		if d.Before(earliest) || d.After(latest) {
 			t.Fatalf("probe deadline %v is not the readiness deadline (between %v and %v)", d, earliest, latest)
 		}
+	}
+}
+
+// inventoryMissesBy hands the probe exactly the deadline it was given.
+func TestInventoryProbeReceivesExactDeadline(t *testing.T) {
+	appTest(t)
+	var got []time.Time
+	appRunBounded = func(deadline time.Time, args ...string) ([]byte, error) {
+		got = append(got, deadline)
+		return []byte(`{"spaces":[{"id":"s","tabs":[{"id":"t","terminals":[{"terminal":"other","pane":"p"}]}]}]}`), nil
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	if !inventoryMissesBy("tw", deadline) {
+		t.Fatal("an inventory without the terminal must count as missing")
+	}
+	if len(got) != 1 || !got[0].Equal(deadline) {
+		t.Fatalf("probe received %v, want exactly %v", got, deadline)
 	}
 }
 
@@ -347,5 +381,60 @@ func TestQuotaWindowWithoutMarkerUsesDefault(t *testing.T) {
 	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
 	if got := quotaUntil("Agent: cached in 15 minutes", now, defaultQuotaCooldown); !got.Equal(now.Add(defaultQuotaCooldown)) {
 		t.Fatalf("until %v", got)
+	}
+}
+
+// A dead task with no heartbeat may have written until its start plus the kind's default
+// limit; a producer that starts inside that window shares it, one that starts later does not.
+func TestScopeDeadTaskWindowUsesTaskLimit(t *testing.T) {
+	forms := []struct {
+		name string
+		make func(started time.Time) *Task
+	}{
+		{"dead running record", func(s time.Time) *Task { return &Task{Status: "running", Pid: deadPid(t), Started: s} }},
+		{"saved zero-length record", func(s time.Time) *Task { return &Task{Status: "failed", Started: s, Finished: s} }},
+	}
+	cases := []struct {
+		kind  string
+		after time.Duration
+		want  bool
+	}{
+		{"do", 29 * time.Minute, true},
+		{"do", 31 * time.Minute, false},
+		{"ask", 9 * time.Minute, true},
+		{"ask", 11 * time.Minute, false},
+	}
+	for _, f := range forms {
+		for _, c := range cases {
+			t.Run(fmt.Sprintf("%s/%s/%s", f.name, c.kind, c.after), func(t *testing.T) {
+				scopeEnv(t)
+				cwd := t.TempDir()
+				scopeRepo(t, cwd)
+				r := scopeRun(t)
+				now := time.Now()
+				started := now.Add(-40 * time.Minute)
+				task := f.make(started)
+				task.ID, task.Run, task.Kind, task.Cwd = "task-1", r.ID, c.kind, cwd
+				task.Own, task.Dir = []string{"foreign.txt"}, taskPath(r.ID, "task-1")
+				if err := os.MkdirAll(task.Dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := writeTask(task); err != nil {
+					t.Fatal(err)
+				}
+				if err := withRun(r.ID, func(x *Run) error { x.Tasks = append(x.Tasks, task); return nil }); err != nil {
+					t.Fatal(err)
+				}
+				worker := &Worker{Name: "p", Role: "produce", Cwd: cwd, Status: "closed", Prompted: started.Add(c.after)}
+				addScopeWorker(t, r.ID, worker, "- base commit: none\n- Owned files (glob): owned.txt\n")
+				if err := os.WriteFile(filepath.Join(cwd, "foreign.txt"), []byte("x"), 0600); err != nil {
+					t.Fatal(err)
+				}
+				attributed, rest := attributeScopeViolations(r.ID, worker, cwd, []string{"foreign.txt"}, time.Now())
+				if got := attributed["foreign.txt"] == r.ID+"/"+task.ID; got != c.want {
+					t.Fatalf("attributed=%v rest=%v want attributed=%v", attributed, rest, c.want)
+				}
+			})
+		}
 	}
 }
