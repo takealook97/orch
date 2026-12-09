@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"math"
 	"strconv"
 	"time"
 )
@@ -9,6 +11,9 @@ import (
 // minBareTimeoutMS is the smallest bare --timeout value accepted for ask, do and test.
 // A smaller bare number is almost always seconds written without a unit.
 const minBareTimeoutMS = 5000
+
+// maxTimeoutMS is the largest limit that time.Duration(ms) * time.Millisecond can hold.
+const maxTimeoutMS = math.MaxInt64 / int64(time.Millisecond)
 
 // timeoutFlag is the --timeout of ask, do and test: a bare integer of milliseconds, or a
 // Go duration with a unit. 0 means the default limit.
@@ -26,8 +31,14 @@ func (f *timeoutFlag) Set(s string) error {
 }
 
 func parseTaskTimeout(s string) (int, error) {
-	if n, err := strconv.Atoi(s); err == nil {
+	n, err := strconv.Atoi(s)
+	if errors.Is(err, strconv.ErrRange) {
+		return 0, fmt.Errorf("--timeout %s: the value is too large", s)
+	}
+	if err == nil {
 		switch {
+		case int64(n) > maxTimeoutMS:
+			return 0, fmt.Errorf("--timeout %s: the value is too large", s)
 		case n < 0:
 			return 0, fmt.Errorf("--timeout %s: the value must not be negative", s)
 		case n > 0 && n < minBareTimeoutMS:
@@ -45,5 +56,9 @@ func parseTaskTimeout(s string) (int, error) {
 	if d%time.Millisecond != 0 {
 		return 0, fmt.Errorf("--timeout %s: the value must be a whole number of milliseconds", s)
 	}
-	return int(d / time.Millisecond), nil
+	ms := int64(d / time.Millisecond)
+	if ms > maxTimeoutMS {
+		return 0, fmt.Errorf("--timeout %s: the value is too large", s)
+	}
+	return int(ms), nil
 }

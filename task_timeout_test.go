@@ -2,8 +2,10 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestTaskTimeoutFlagUnits(t *testing.T) {
@@ -17,6 +19,11 @@ func TestTaskTimeoutFlagUnits(t *testing.T) {
 		{"240", 0, "--timeout 240 would stop after 240 ms"}, {"4999", 0, "would stop after 4999 ms"},
 		{"1", 0, "would stop after 1 ms"}, {"-5", 0, "negative"}, {"abc", 0, "--timeout abc"},
 		{"1.5", 0, "--timeout 1.5"}, {"10x", 0, "--timeout 10x"},
+		{"9223372036854", 9223372036854, ""}, {"9223372036855", 0, "the value is too large"},
+		{"999999999999999999999999", 0, "the value is too large"},
+		{"9223372036854775807ns", 0, "whole number of milliseconds"},
+		{"2562047h", 2562047 * 3600000, ""}, {"2562048h", 0, "--timeout 2562048h"},
+		{"2562047h47m16s854ms", 9223372036854, ""},
 	} {
 		var f timeoutFlag
 		err := f.Set(tc.in)
@@ -38,6 +45,41 @@ func TestTaskTimeoutFlagUnits(t *testing.T) {
 		code := run(args, strings.NewReader(""), &out, &errout)
 		if code != 2 || !strings.Contains(errout.String(), "--timeout 240 would stop after 240 ms") {
 			t.Errorf("%s: code=%d stderr=%s", kind, code, errout.String())
+		}
+	}
+}
+
+func TestTestTaskStoresItsLimit(t *testing.T) {
+	for _, tc := range []struct {
+		args []string
+		want int
+	}{
+		{[]string{"--timeout", "1500ms"}, 1500},
+		{[]string{}, int(defaultTaskLimit("test") / time.Millisecond)}, // the default limit, as ask and do store it
+	} {
+		taskEnv(t)
+		dir := taskRepo(t)
+		r, err := newRun("test limit", "direct", "", "", true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("ORCH_RUN", r.ID)
+		args := append([]string{"test", "--cwd", dir, "--fresh", "--json"}, tc.args...)
+		args = append(args, "true")
+		var out, stderr bytes.Buffer
+		if code := run(args, strings.NewReader(""), &out, &stderr); code != 0 {
+			t.Fatalf("%v: code=%d stderr=%s", tc.args, code, stderr.String())
+		}
+		var reported Task
+		if err := json.Unmarshal(out.Bytes(), &reported); err != nil {
+			t.Fatalf("%v: %v output=%s", tc.args, err, out.String())
+		}
+		stored, err := readTask(r.ID, reported.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.TimeoutMS != tc.want {
+			t.Errorf("%v: stored TimeoutMS=%d, want %d", tc.args, stored.TimeoutMS, tc.want)
 		}
 	}
 }

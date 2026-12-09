@@ -172,3 +172,44 @@ func TestDoScopeIgnoresFastForwardPull(t *testing.T) {
 		t.Fatalf("pull did not happen: %v", err)
 	}
 }
+
+// The prompt is sent after the worker started, so a commit made while the delivery was
+// still being confirmed lies between Started and Prompted. The window opens at Started.
+func TestPaneScopeCountsCommitBeforePromptStamp(t *testing.T) {
+	start := time.Date(2026, 12, 9, 12, 0, 0, 500_000_000, time.UTC)
+	contract := "- base commit: none\n- Owned files (glob): owned.txt\n"
+	t.Run("commit before the prompt stamp is a violation", func(t *testing.T) {
+		scopeEnv(t)
+		dir := t.TempDir()
+		a := scopeRepo(t, dir)
+		commitFileAt(t, dir, "outside.txt", "worker\n", start.Add(2*time.Second))
+		r := scopeRun(t)
+		addScopeWorker(t, r.ID, &Worker{Name: "a", Role: "produce", Cwd: dir, Worktree: dir, Branch: "orch/a", WorktreeBase: dir, StartHead: a, Status: "closed", Started: start, Prompted: start.Add(10 * time.Second)}, contract)
+		out, st, err := collectWorker(r.ID, "a")
+		if err != nil || st != "failed" || !strings.Contains(out, "outside.txt") {
+			t.Fatalf("st=%s err=%v out=%s", st, err, out)
+		}
+	})
+	t.Run("commit pulled in before the start is not counted", func(t *testing.T) {
+		scopeEnv(t)
+		clone, _, a := pulledRepos(t, start)
+		git(t, clone, "merge", "-q", "--ff-only", "origin/HEAD")
+		r := scopeRun(t)
+		addScopeWorker(t, r.ID, &Worker{Name: "a", Role: "produce", Cwd: clone, Worktree: clone, Branch: "orch/a", WorktreeBase: clone, StartHead: a, Status: "closed", Started: start, Prompted: start.Add(10 * time.Second)}, contract)
+		out, st, err := collectWorker(r.ID, "a")
+		if err != nil || st != "done" || strings.Contains(out, "upstream.txt") {
+			t.Fatalf("st=%s err=%v out=%s", st, err, out)
+		}
+	})
+	t.Run("unknown start keeps the git diff", func(t *testing.T) {
+		scopeEnv(t)
+		clone, _, a := pulledRepos(t, start)
+		git(t, clone, "merge", "-q", "--ff-only", "origin/HEAD")
+		r := scopeRun(t)
+		addScopeWorker(t, r.ID, &Worker{Name: "a", Role: "produce", Cwd: clone, Worktree: clone, Branch: "orch/a", WorktreeBase: clone, StartHead: a, Status: "closed"}, contract)
+		out, st, err := collectWorker(r.ID, "a")
+		if err != nil || st != "failed" || !strings.Contains(out, "upstream.txt") {
+			t.Fatalf("st=%s err=%v out=%s", st, err, out)
+		}
+	})
+}
