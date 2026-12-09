@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -49,7 +51,7 @@ func TestInventoryProbeStopsAtDeadline(t *testing.T) {
 		if inventoryMissesBy("tw", start.Add(limit)) {
 			t.Fatal("a probe that never answered must not count as missing")
 		}
-		if took := time.Since(start); took > limit+7*time.Second {
+		if took := time.Since(start); took > limit+probeReturnSlack {
 			t.Fatalf("probe ran %s past a %s deadline", took, limit)
 		}
 		if listing := survivors(t, dir); listing != "" {
@@ -63,13 +65,23 @@ func TestInventoryProbeStopsAtDeadline(t *testing.T) {
 	t.Fatal("no attempt started its child before the deadline; the scenario proved nothing")
 }
 
+// probeReturnSlack is how long after its deadline the probe may still take to return.
+const probeReturnSlack = 1500 * time.Millisecond
+
 // survivors polls for up to one second and returns what pgrep still lists for dir.
 func survivors(t *testing.T, dir string) string {
 	t.Helper()
 	end := time.Now().Add(time.Second)
 	for {
-		out, _ := exec.Command("pgrep", "-fl", dir).Output()
+		out, err := exec.Command("pgrep", "-fl", regexp.QuoteMeta(dir)).CombinedOutput()
 		listing := strings.TrimSpace(string(out))
+		if err != nil {
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || exit.ExitCode() != 1 {
+				t.Fatalf("pgrep failed: %v\n%s", err, out)
+			}
+			listing = ""
+		}
 		if listing == "" || !time.Now().Before(end) {
 			return listing
 		}
