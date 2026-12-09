@@ -342,6 +342,9 @@ type launchChoice struct {
 	Model   Model
 	Account Account
 	Path    string
+	// Profile is the account profile identity computed once for this account and
+	// launch directory; the check and Worker.QuotaProfile both use it.
+	Profile string
 }
 
 // quotaAccounts resolves pane accounts for one quota check: each kind at most once,
@@ -379,8 +382,10 @@ func (q *quotaAccounts) resolve(kind string) (Account, string, bool) {
 
 // quotaCooling reports whether an account is in cooldown for a kind, as seen from
 // the launch directory. A label that names no single login is never cooling.
-func quotaCooling(kind string, acc Account, cwd string, now time.Time) (quotaEntry, bool) {
-	return quotaActive(kind, acc.Label, accountProfile(kind, acc, cwd), now)
+func quotaCooling(kind string, acc Account, cwd string, now time.Time) (quotaEntry, string, bool) {
+	profile := accountProfile(kind, acc, cwd)
+	e, ok := quotaActive(kind, acc.Label, profile, now)
+	return e, profile, ok
 }
 
 // quotaFallback walks the purpose chain for the first candidate that spawn's own
@@ -408,10 +413,11 @@ func quotaFallback(o spawnOpts, m Model, accounts *quotaAccounts, check bool, cw
 		if !ok {
 			continue
 		}
-		if _, cooling := quotaCooling(next.Kind, acc, cwd, now); cooling {
+		_, profile, cooling := quotaCooling(next.Kind, acc, cwd, now)
+		if cooling {
 			continue
 		}
-		return launchChoice{Model: next, Account: acc, Path: path}, true
+		return launchChoice{Model: next, Account: acc, Path: path, Profile: profile}, true
 	}
 }
 
@@ -419,11 +425,11 @@ func quotaFallback(o spawnOpts, m Model, accounts *quotaAccounts, check bool, cw
 // the worker launches in. It returns the key, account and wrapper path to start
 // with and, when a DAG node is rerouted, the run event to record.
 func quotaGate(o spawnOpts, m Model, acc Account, path, cwd string, authors, critics []string, now time.Time) (launchChoice, string, error) {
-	keep := launchChoice{Model: m, Account: acc, Path: path}
+	e, profile, ok := quotaCooling(m.Kind, acc, cwd, now)
+	keep := launchChoice{Model: m, Account: acc, Path: path, Profile: profile}
 	if o.IgnoreQuota || o.Fallback != "" {
 		return keep, "", nil
 	}
-	e, ok := quotaCooling(m.Kind, acc, cwd, now)
 	if !ok {
 		return keep, "", nil
 	}

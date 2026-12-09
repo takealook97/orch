@@ -289,28 +289,66 @@ func gitOutput(dir string, args ...string) (string, error) {
 type worktreeState struct {
 	Dir, Branch, Base, Cwd, Start string
 	Auto                          bool
-	// Created is set only when this call's own git worktree add succeeded.
-	Created bool
+	// DiscardDir, DiscardBranch and DiscardBase are the directory, branch and base of
+	// this call's own successful git worktree add. prepareWorktree sets them there and
+	// nothing else writes them, so reusing an earlier record's Branch or Base for the
+	// same path never changes what a discard removes.
+	DiscardDir, DiscardBranch, DiscardBase string
 }
 
-// discardWorktree removes a worktree and branch this call created, without force.
-// It does nothing unless Created is set.
+// discardWorktree removes the worktree and branch this call's own add created,
+// without force. It does nothing unless the add succeeded.
 func discardWorktree(state worktreeState) error {
-	if !state.Created {
+	if state.DiscardDir == "" {
 		return nil
 	}
-	if _, err := gitOutput(state.Base, "worktree", "remove", state.Dir); err != nil {
-		return err
+	return removeWorktreeAndBranch(state.DiscardBase, state.DiscardDir, state.DiscardBranch, true, true)
+}
+
+// removeWorktreeAndBranch removes a worktree and then its branch, each only when
+// asked, never forced. Both steps run; the errors are joined.
+func removeWorktreeAndBranch(base, dir, branch string, rmDir, rmBranch bool) error {
+	var errs []error
+	if rmDir {
+		if _, err := gitOutput(base, "worktree", "remove", dir); err != nil {
+			errs = append(errs, err)
+			// A branch checked out in a worktree that stays cannot be deleted.
+			rmBranch = false
+		}
 	}
-	_, err := gitOutput(state.Base, "branch", "-d", state.Branch)
-	return err
+	if rmBranch {
+		if _, err := gitOutput(base, "branch", "-d", branch); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// dirIsWorktree reports whether dir is a registered worktree of the repository at base.
+func dirIsWorktree(base, dir string) bool {
+	out, err := gitOutput(base, "worktree", "list", "--porcelain")
+	if err != nil {
+		return false
+	}
+	want := canonicalRoot(dir)
+	for _, line := range strings.Split(out, "\n") {
+		if path, ok := strings.CutPrefix(line, "worktree "); ok && (path == dir || canonicalRoot(path) == want) {
+			return true
+		}
+	}
+	return false
+}
+
+func branchExists(base, branch string) bool {
+	_, err := gitOutput(base, "rev-parse", "--verify", "--quiet", "refs/heads/"+branch)
+	return err == nil
 }
 
 // discardOnError discards a worktree created for a spawn that then failed, and
 // names what was left behind when the removal fails.
 func discardOnError(state worktreeState, err error) error {
 	if derr := discardWorktree(state); derr != nil {
-		return fmt.Errorf("%w; worktree left at %s (branch %s): %v", err, state.Dir, state.Branch, derr)
+		return fmt.Errorf("%w; worktree left at %s (branch %s): %v", err, state.DiscardDir, state.DiscardBranch, derr)
 	}
 	return err
 }
@@ -416,8 +454,19 @@ func prepareWorktree(runID, name, cwd, explicit string, disabled bool, out io.Wr
 	if !worktreeRootAllowed(root) {
 		return state, fmt.Errorf("refusing to add a worktree to %s", root)
 	}
+	dirBefore, branchBefore := dirIsWorktree(root, state.Dir), branchExists(root, state.Branch)
 	_, err := gitOutput(root, "worktree", "add", "-b", state.Branch, state.Dir, "HEAD")
-	state.Created = err == nil
+	if err != nil {
+		// The add can fail after it registered a worktree or created the branch (a
+		// post-checkout hook). Remove only what did not exist before this call.
+		derr := removeWorktreeAndBranch(root, state.Dir, state.Branch,
+			!dirBefore && dirIsWorktree(root, state.Dir), !branchBefore && branchExists(root, state.Branch))
+		if derr != nil {
+			err = fmt.Errorf("%w; worktree left at %s (branch %s): %v", err, state.Dir, state.Branch, derr)
+		}
+		return state, err
+	}
+	state.DiscardDir, state.DiscardBranch, state.DiscardBase = state.Dir, state.Branch, root
 	if err == nil && state.Auto {
 		realCwd, _ := filepath.Abs(cwd)
 		if real, e := filepath.EvalSymlinks(realCwd); e == nil {
