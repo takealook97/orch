@@ -127,7 +127,7 @@ func TestQuotaReviewClearKeepsNewerStop(t *testing.T) {
 func TestQuotaReviewRecordOncePerWorker(t *testing.T) {
 	startupTest(t)
 	quotaHome(t)
-	t.Setenv("ORCH_QUOTA_COOLDOWN", "20ms")
+	t.Setenv("ORCH_QUOTA_COOLDOWN", "1h")
 	r, err := createRun("quota once", "light", "", "")
 	if err != nil {
 		t.Fatal(err)
@@ -139,16 +139,23 @@ func TestQuotaReviewRecordOncePerWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	screen := "Usage limit reached"
-	for i := 0; i < 2; i++ {
-		loaded, _ := loadRun(r.ID)
-		noteQuota(r.ID, loaded.worker("w"), screen)
-		if i == 0 {
-			if _, ok := quotaActive("codex", "acct", "", time.Now()); !ok {
-				t.Fatal("first stop not recorded")
-			}
-			time.Sleep(40 * time.Millisecond)
-		}
+	loaded, _ := loadRun(r.ID)
+	noteQuota(r.ID, loaded.worker("w"), screen)
+	if _, ok := quotaActive("codex", "acct", "", time.Now()); !ok {
+		t.Fatal("first stop not recorded")
 	}
+	loaded, _ = loadRun(r.ID)
+	if !loaded.worker("w").QuotaRecorded {
+		t.Fatal("worker not marked QuotaRecorded")
+	}
+	// Simulate cooldown expiry deterministically instead of sleeping.
+	if err := updateQuota(time.Now(), func(entries map[string]quotaEntry) {
+		delete(entries, quotaID("codex", "acct", ""))
+	}); err != nil {
+		t.Fatal(err)
+	}
+	loaded, _ = loadRun(r.ID)
+	noteQuota(r.ID, loaded.worker("w"), screen)
 	if _, ok := quotaActive("codex", "acct", "", time.Now()); ok {
 		t.Fatal("same screen recorded a second time")
 	}
