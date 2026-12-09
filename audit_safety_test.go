@@ -124,9 +124,9 @@ func TestAuditControlTimeoutKillsDescendants(t *testing.T) {
 	if e == nil || !strings.Contains(e.Error(), "deadline") || time.Since(start) > 15*time.Second {
 		t.Fatal(e, time.Since(start))
 	}
-	b, e := os.ReadFile(pidfile)
-	if e != nil {
-		t.Fatalf("child pid missing; command error=%v; read=%v", e, e)
+	b, readErr := os.ReadFile(pidfile)
+	if readErr != nil {
+		t.Fatalf("child pid missing; command error=%v; read=%v", e, readErr)
 	}
 	pid, e := strconv.Atoi(strings.TrimSpace(string(b)))
 	if e != nil || pid <= 0 {

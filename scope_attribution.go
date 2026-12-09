@@ -199,7 +199,8 @@ func openSpan(start, closed, now time.Time) span {
 // taskSpan is when a task may have written. A pending or queued task, or one queued
 // but never claimed, has no interval. A running task counts as open only while alive;
 // otherwise it ends at Finished, Started plus duration, or its last heartbeat plus one beat;
-// a dead one with no heartbeat ends at deadTaskEnd.
+// a dead one with no heartbeat, or a failed record with no heartbeat whose Finished is not
+// after its start, ends at deadTaskEnd.
 func taskSpan(t *Task, now time.Time) span {
 	if t.Status == "pending" || t.Status == "queued" || !t.Queued.IsZero() && t.Started.IsZero() {
 		return span{} // it has not run
@@ -226,6 +227,10 @@ func taskSpan(t *Task, now time.Time) span {
 			return span{start, deadTaskEnd(t, now), true}
 		}
 		return lastBeat()
+	case t.Status == "failed" && t.Heartbeat.IsZero() && !t.Started.IsZero() && !t.Finished.IsZero() && !t.Finished.After(t.Started):
+		// Records finalized before the dead-task window existed carry Finished == Started,
+		// which is no real end.
+		return span{start, deadTaskEnd(t, now), true}
 	case !t.Finished.IsZero():
 		return span{start, t.Finished, true}
 	case !t.Started.IsZero() && t.DurationMS > 0:

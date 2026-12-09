@@ -16,7 +16,7 @@ func TestMain(m *testing.M) {
 	herdrRun = func(args ...string) ([]byte, error) { return nil, fmt.Errorf("unstubbed herdr: %v", args) }
 	hcRun = func(args ...string) ([]byte, error) { return nil, fmt.Errorf("unstubbed hc: %v", args) }
 	appRun = func(args ...string) ([]byte, error) { return nil, fmt.Errorf("unstubbed app: %v", args) }
-	appRunBounded = func(_ time.Duration, args ...string) ([]byte, error) { return appRun(args...) }
+	appRunBounded = func(_ time.Time, args ...string) ([]byte, error) { return appRun(args...) }
 	hcRPC = func(method string, params any) (json.RawMessage, error) {
 		return nil, fmt.Errorf("unstubbed RPC: %s", method)
 	}

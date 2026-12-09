@@ -37,12 +37,8 @@ func defaultAppRun(args ...string) ([]byte, error) { return muxCommand("herdr-ap
 // with appRun so the stub answers.
 var appRunBounded = defaultAppRunBounded
 
-func defaultAppRunBounded(timeout time.Duration, args ...string) ([]byte, error) {
-	return boundedControl("herdr-app", args, withoutHCTerminal(os.Environ()), timeout)
-}
-
-func appRunWithin(timeout time.Duration, args ...string) ([]byte, error) {
-	return appRunBounded(timeout, args...)
+func defaultAppRunBounded(deadline time.Time, args ...string) ([]byte, error) {
+	return boundedControlUntil("herdr-app", args, withoutHCTerminal(os.Environ()), deadline)
 }
 
 // Each request uses a bounded connect session; document versions protect writes across sessions.
@@ -436,11 +432,10 @@ func appTerminalTail(address string, n int) string {
 // runs synchronously under a bound that kills its process group, so nothing outlives the
 // deadline; a probe that has not answered proves nothing.
 func inventoryMissesBy(address string, deadline time.Time) bool {
-	left := min(time.Until(deadline), controlTimeout)
-	if left <= 0 {
+	if !deadline.After(time.Now()) {
 		return false
 	}
-	ls, err := parseAppList(appRunWithin(left, "ls"))
+	ls, err := parseAppList(appRunBounded(deadline, "ls"))
 	_, _, _, err = findAppPane(ls, err, address)
 	return err != nil && errors.Is(err, errAppAbsent)
 }

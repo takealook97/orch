@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -116,6 +117,83 @@ func TestScopeDeadTaskWithoutHeartbeatAttributedWithinLimit(t *testing.T) {
 	}
 }
 
+// The same fixture before waitWorkers has saved the death: the record is still running
+// with a dead pid, and the file is still credited to the task.
+func TestScopeDeadRunningTaskWithoutHeartbeatAttributedBeforeWait(t *testing.T) {
+	scopeEnv(t)
+	cwd := t.TempDir()
+	scopeRepo(t, cwd)
+	r := scopeRun(t)
+	now := time.Now()
+	task := &Task{ID: "task-1", Run: r.ID, Kind: "do", Status: "running", Cwd: cwd, Own: []string{"foreign.txt"},
+		Pid: deadPid(t), Started: now.Add(-3 * time.Minute), Dir: taskPath(r.ID, "task-1")}
+	if err := os.MkdirAll(task.Dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTask(task); err != nil {
+		t.Fatal(err)
+	}
+	if err := withRun(r.ID, func(x *Run) error { x.Tasks = append(x.Tasks, task); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	worker := &Worker{Name: "p", Role: "produce", Cwd: cwd, Status: "closed", Prompted: now.Add(-2 * time.Minute)}
+	addScopeWorker(t, r.ID, worker, "- base commit: none\n- Owned files (glob): owned.txt\n")
+	if err := os.WriteFile(filepath.Join(cwd, "foreign.txt"), []byte("task output"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	attributed, rest := attributeScopeViolations(r.ID, worker, cwd, []string{"foreign.txt"}, time.Now())
+	if attributed["foreign.txt"] != r.ID+"/"+task.ID {
+		t.Fatalf("attributed=%v rest=%v", attributed, rest)
+	}
+	if got, err := readTask(r.ID, task.ID); err != nil || got.Status != "running" {
+		t.Fatalf("the fixture must still be running: %v %v", got, err)
+	}
+}
+
+// Records finalized before the dead-task window existed carry Finished == Started.
+func TestScopeZeroLengthDeadTaskRecordGetsBoundedWindow(t *testing.T) {
+	cases := []struct {
+		name    string
+		started time.Duration
+		finish  func(started time.Time) time.Time
+		want    bool
+	}{
+		{"recent zero-length record", -3 * time.Minute, func(s time.Time) time.Time { return s }, true},
+		{"old zero-length record", -72 * time.Hour, func(s time.Time) time.Time { return s }, false},
+		{"normal finished task unaffected", -3 * time.Minute, func(s time.Time) time.Time { return s.Add(time.Second) }, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			scopeEnv(t)
+			cwd := t.TempDir()
+			scopeRepo(t, cwd)
+			r := scopeRun(t)
+			now := time.Now()
+			started := now.Add(c.started)
+			task := &Task{ID: "task-1", Run: r.ID, Kind: "do", Status: "failed", Cwd: cwd, Own: []string{"foreign.txt"},
+				Started: started, Finished: c.finish(started), Dir: taskPath(r.ID, "task-1")}
+			if err := os.MkdirAll(task.Dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeTask(task); err != nil {
+				t.Fatal(err)
+			}
+			if err := withRun(r.ID, func(x *Run) error { x.Tasks = append(x.Tasks, task); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			worker := &Worker{Name: "p", Role: "produce", Cwd: cwd, Status: "closed", Prompted: now.Add(-2 * time.Minute)}
+			addScopeWorker(t, r.ID, worker, "- base commit: none\n- Owned files (glob): owned.txt\n")
+			if err := os.WriteFile(filepath.Join(cwd, "foreign.txt"), []byte("x"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			attributed, rest := attributeScopeViolations(r.ID, worker, cwd, []string{"foreign.txt"}, time.Now())
+			if got := attributed["foreign.txt"] == r.ID+"/"+task.ID; got != c.want {
+				t.Fatalf("attributed=%v rest=%v want attributed=%v", attributed, rest, c.want)
+			}
+		})
+	}
+}
+
 // crit-fix 4: a legacy pending task without Queued or Started has no interval.
 func TestScopeLegacyPendingTaskNotAttributed(t *testing.T) {
 	scopeEnv(t)
@@ -190,7 +268,8 @@ func TestQuotaProfileRelativeAndSymlink(t *testing.T) {
 	}
 }
 
-// crit-fix 5: a slow inventory probe does not stretch readiness past ReadyTimeout.
+// crit-fix 5: the inventory probe is handed the readiness deadline, never a later time,
+// so a slow probe cannot stretch readiness past ReadyTimeout.
 func TestAppWaitReadyInventoryProbeBounded(t *testing.T) {
 	appTest(t)
 	timings.ReadyTimeout = 30 * time.Millisecond
@@ -201,16 +280,44 @@ func TestAppWaitReadyInventoryProbeBounded(t *testing.T) {
 		}
 		return []byte(`{}`), nil
 	}
-	// A real command, so the probe's own bound is what stops it; a mock cannot be interrupted.
-	appRun, appRunBounded = defaultAppRun, defaultAppRunBounded
-	fakeInventory(t, "sleep 30")
+	var mu sync.Mutex
+	var seen []time.Time
+	appRunBounded = func(deadline time.Time, args ...string) ([]byte, error) {
+		mu.Lock()
+		seen = append(seen, deadline)
+		mu.Unlock()
+		return []byte(`{"spaces":[{"id":"s","tabs":[{"id":"t","terminals":[{"terminal":"other","pane":"p"}]}]}]}`), nil
+	}
 	start := time.Now()
 	err := appWaitReady("tw", "/cwd")
-	if took := time.Since(start); took > 10*time.Second {
-		t.Fatalf("readiness took %v with a 30s probe", took)
+	latest := time.Now().Add(timings.ReadyTimeout) // the readiness deadline cannot be later than this
+	if err == nil {
+		t.Fatal("readiness succeeded without a terminal")
 	}
-	if err == nil || !strings.Contains(err.Error(), "not ready") || strings.Contains(err.Error(), "disappeared") {
-		t.Fatalf("err %v", err)
+	mu.Lock()
+	defer mu.Unlock()
+	if len(seen) == 0 {
+		t.Fatalf("the inventory probe never ran; err %v", err)
+	}
+	earliest := start.Add(timings.ReadyTimeout)
+	for _, d := range seen {
+		if d.Before(earliest) || d.After(latest) {
+			t.Fatalf("probe deadline %v is not the readiness deadline (between %v and %v)", d, earliest, latest)
+		}
+	}
+}
+
+// A deadline that has passed starts no process.
+func TestBoundedAppCommandPastDeadlineStartsNothing(t *testing.T) {
+	appTest(t)
+	appRun, appRunBounded = defaultAppRun, defaultAppRunBounded
+	marker := filepath.Join(t.TempDir(), "started")
+	fakeInventory(t, `echo started > "`+marker+`"`)
+	if _, err := appRunBounded(time.Now().Add(-time.Second), "ls"); err == nil {
+		t.Fatal("a past deadline returned no error")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("a process was started past the deadline: %v", err)
 	}
 }
 

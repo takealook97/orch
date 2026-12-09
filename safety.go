@@ -90,6 +90,23 @@ func (b *controlBuffer) bytes() []byte {
 func boundedControl(bin string, args []string, env []string, timeout time.Duration) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	return runBoundedControl(ctx, bin, args, env, timeout)
+}
+
+// boundedControlUntil is boundedControl with an absolute deadline, capped at now plus
+// controlTimeout. It starts nothing when the deadline is not in the future.
+func boundedControlUntil(bin string, args []string, env []string, deadline time.Time) ([]byte, error) {
+	now := time.Now()
+	if !deadline.After(now) {
+		return nil, fmt.Errorf("%s control command not started: deadline already passed", bin)
+	}
+	end := minTime(deadline, now.Add(controlTimeout))
+	ctx, cancel := context.WithDeadline(context.Background(), end)
+	defer cancel()
+	return runBoundedControl(ctx, bin, args, env, end.Sub(now))
+}
+
+func runBoundedControl(ctx context.Context, bin string, args []string, env []string, timeout time.Duration) ([]byte, error) {
 	c := exec.CommandContext(ctx, bin, args...)
 	if env == nil {
 		env = os.Environ()
