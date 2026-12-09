@@ -47,7 +47,7 @@ exec "$REAL_GIT" "$@"
 			}
 			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 			_, err = prepareWorktree("run", "impl", root, target, false, io.Discard)
-			if err == nil || !strings.Contains(err.Error(), "already exists") || strings.Contains(err.Error(), "left") {
+			if err == nil || !strings.Contains(err.Error(), "already exists") || strings.Contains(strings.ReplaceAll(err.Error(), "may have been created and was left", ""), "left") {
 				t.Fatalf("fixture: %v", err)
 			}
 			if samePath {
@@ -84,7 +84,7 @@ func TestQuotaLeftoverNote(t *testing.T) {
 			_, statErr := os.Stat(target)
 			switch mode {
 			case "detached":
-				want := "checkout at " + target + " left in place (HEAD is not orch/run-impl)"
+				want := "path " + target + " left in place (not a checkout of orch/run-impl)"
 				if statErr != nil || !strings.Contains(err.Error(), want) || branchPresent(root, "orch/run-impl") {
 					t.Errorf("want the directory left and named, branch deleted (stat %v, branch %v): %v", statErr, branchPresent(root, "orch/run-impl"), err)
 				}
@@ -188,4 +188,77 @@ func TestQuotaTwoCommandCreationMatchesSingle(t *testing.T) {
 func branchConfig(repo string) string {
 	out, _ := exec.Command("git", "-C", repo, "config", "--get-regexp", `^branch\.orch/x\.`).Output()
 	return string(out)
+}
+
+// A failed git branch that still wrote the ref is named; nothing is deleted.
+func TestQuotaBranchCreationFailureNamesBranch(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	root := filepath.Join(canonicalRoot(t.TempDir()), "repo")
+	scopeRepo(t, root)
+	target := filepath.Join(filepath.Dir(root), "dest")
+	git(t, root, "config", "branch.autoSetupMerge", "always")
+	if err := os.WriteFile(filepath.Join(root, ".git", "config.lock"), nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := prepareWorktree("run", "impl", root, target, false, io.Discard)
+	if err == nil {
+		t.Fatal("expected prepare failure")
+	}
+	exists := branchPresent(root, "orch/run-impl")
+	named := strings.Contains(err.Error(), "branch orch/run-impl may have been created and was left")
+	if exists != named {
+		t.Errorf("branch present %v but named %v: %v", exists, named, err)
+	}
+	if !exists {
+		t.Skipf("this Git did not write the ref before failing: %v", err)
+	}
+}
+
+// A path that this call did not prove to be its own checkout is named neutrally and kept.
+func TestQuotaForeignPathNote(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+	realGit, err := exec.LookPath("git")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, mode := range []string{"file", "foreign-worktree", "unrelated-directory"} {
+		t.Run(mode, func(t *testing.T) {
+			root := filepath.Join(canonicalRoot(t.TempDir()), "repo")
+			scopeRepo(t, root)
+			target := filepath.Join(filepath.Dir(root), "dest")
+			bin := t.TempDir()
+			t.Setenv("REAL_GIT", realGit)
+			t.Setenv("MODE", mode)
+			t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+			shim := `#!/bin/sh
+if [ "$3" = worktree ] && [ "$4" = add ] && [ "$6" = orch/run-impl ]; then
+  case "$MODE" in
+    file) touch "$5" || exit 98;;
+    foreign-worktree) "$REAL_GIT" -C "$2" worktree add -b foreign "$5" HEAD || exit 98;;
+    unrelated-directory) mkdir "$5" && touch "$5/keep" || exit 98;;
+  esac
+fi
+exec "$REAL_GIT" "$@"
+`
+			if err := os.WriteFile(filepath.Join(bin, "git"), []byte(shim), 0700); err != nil {
+				t.Fatal(err)
+			}
+			_, err := prepareWorktree("run", "impl", root, target, false, io.Discard)
+			if err == nil {
+				t.Fatal("expected prepare failure")
+			}
+			if _, e := os.Lstat(target); e != nil {
+				t.Errorf("the competing path was removed: %v", e)
+			}
+			if branchPresent(root, "orch/run-impl") {
+				t.Error("own branch remains")
+			}
+			if want := "; path " + target + " left in place (not a checkout of orch/run-impl)"; !strings.Contains(err.Error(), want) {
+				t.Errorf("want the neutral note %q: %v", want, err)
+			}
+			if strings.Contains(err.Error(), "checkout at") {
+				t.Errorf("old wording: %v", err)
+			}
+		})
+	}
 }

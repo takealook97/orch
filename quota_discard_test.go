@@ -294,7 +294,7 @@ func TestQuotaDiscardOwnership(t *testing.T) {
 				if derr == nil || !strings.Contains(derr.Error(), "branch orch/run-impl left") || !branchPresent(root, "orch/run-impl") {
 					t.Fatalf("%s: expected the branch named as left: %v", mode, derr)
 				}
-			} else if want := "checkout at " + wt + " left in place (HEAD is not orch/run-impl)"; derr == nil || !strings.Contains(derr.Error(), want) || strings.Contains(derr.Error(), "branch orch/run-impl left") || branchPresent(root, "orch/run-impl") {
+			} else if want := "path " + wt + " left in place (not a checkout of orch/run-impl)"; derr == nil || !strings.Contains(derr.Error(), want) || strings.Contains(derr.Error(), "branch orch/run-impl left") || branchPresent(root, "orch/run-impl") {
 				t.Fatalf("%s: own unchecked-out branch should be deleted and the directory named: %v", mode, derr)
 			}
 		}

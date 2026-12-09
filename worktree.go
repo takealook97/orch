@@ -345,7 +345,7 @@ func discardOwn(base, dir, branch string, pathBefore bool) error {
 	case pathNow && proof:
 		notes = append(notes, fmt.Sprintf("worktree left at %s", dir))
 	case pathNow:
-		notes = append(notes, fmt.Sprintf("checkout at %s left in place (HEAD is not %s)", dir, branch))
+		notes = append(notes, fmt.Sprintf("path %s left in place (not a checkout of %s)", dir, branch))
 		if branchLeft {
 			notes = append(notes, fmt.Sprintf("branch %s left", branch))
 		}
@@ -509,7 +509,13 @@ func prepareWorktree(runID, name, cwd, explicit string, disabled bool, out io.Wr
 	}
 	// A branch created by its own command is certainly this call's: Git makes a ref
 	// only when none exists, and a failure here has created nothing.
+	branchBefore := branchExists(root, state.Branch)
 	if _, err := gitOutput(root, "branch", state.Branch, "HEAD"); err != nil {
+		// Git can write the ref and still fail (a config write). Deleting it could remove
+		// a branch a competing client created in that moment, so it is named, not deleted.
+		if !branchBefore && branchExists(root, state.Branch) {
+			err = fmt.Errorf("%w; branch %s may have been created and was left", err, state.Branch)
+		}
 		return state, err
 	}
 	_, lstatErr := os.Lstat(target)
