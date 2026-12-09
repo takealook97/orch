@@ -35,7 +35,7 @@ Delegation
   orch contract new <name> --role R --model K [--run ID]
            [--reviews AUTHOR --diff BASE..HEAD [--mech TASK|PATH] [--focus TEXT] [--cwd REPO]]
   orch spawn --model K --name N --role R [--reason "..."] [--purpose P] [--reviews a,b] [--author-family head|openai|anthropic|google]
-           [--cwd D|--worktree D] [--no-worktree] [--account auto|cr|same|hook] [--run ID]
+           [--cwd D|--worktree D] [--no-worktree] [--account auto|cr|same|hook] [--ignore-quota] [--run ID]
   orch prompt <name> [--contract FILE] [--wait] [--timeout MS]
   orch wait [name...] [--timeout MS] [--no-fallback]      detect completion from the result file status line
   orch collect <name>                     inspect result and check owned-file scope
@@ -470,6 +470,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		wt := fs.String("worktree", "", "worktree path")
 		noWT := fs.Bool("no-worktree", false, "disable automatic writer isolation")
 		account := fs.String("account", "auto", "pane launch: auto|cr|same|hook (auto uses CR when available)")
+		ignoreQuota := fs.Bool("ignore-quota", false, "start even when the key's account is in quota cooldown")
 		if _, err := parse(fs, rest); err != nil {
 			return 2
 		}
@@ -479,7 +480,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			return 2
 		}
 		w, err := spawn(spawnOpts{Serves: serves, FixOf: *fixOf, Run: *runFlag, Key: *key, Name: *name, Role: *role, Purpose: *purpose, Reason: *reason,
-			Reviews: splitList(*reviews), AuthorFamilies: splitList(*authorFam), Cwd: *cwd, Worktree: *wt, NoWorktree: *noWT, Account: *account})
+			Reviews: splitList(*reviews), AuthorFamilies: splitList(*authorFam), Cwd: *cwd, Worktree: *wt, NoWorktree: *noWT, Account: *account, IgnoreQuota: *ignoreQuota})
 		if err != nil {
 			return fail(err)
 		}

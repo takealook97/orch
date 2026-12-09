@@ -153,6 +153,7 @@ func waitWorkers(runFlag string, names []string, timeout time.Duration, fallback
 				}
 				if readErr == nil && quotaText(text) {
 					saveTail(r, w, text)
+					noteQuota(runID, w, text)
 					if fallback {
 						nw, ferr := capacityFallback(runID, name, "quota exhausted", text, false)
 						if ferr == nil {
@@ -747,6 +748,7 @@ func collectWorker(runFlag, name string) (string, string, error) {
 	if closeErr != nil {
 		return b.String(), st, &workerCloseError{fmt.Errorf("worker %s pane could not be closed: %w", name, closeErr)}
 	}
+	clearQuotaAfterDone(w, st)
 	if err := recordPaneCompletion(runID, w, st); err != nil {
 		fmt.Fprintf(&b, "warning: persist pane measurement: %v\n", err)
 	}

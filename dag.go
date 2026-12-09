@@ -589,7 +589,7 @@ func dagRun(runFlag string, timeout time.Duration, out io.Writer) (*dagState, er
 			w, err := spawn(spawnOpts{
 				Serves: n.Serves, FixOf: n.FixOf, Run: runID, Key: n.Model, Name: n.Name, Role: n.Role, Purpose: n.Purpose, Reason: n.Reason, resumeDAG: resumedNode,
 				Reviews: currentWorkers(st, n.Reviews), AuthorFamilies: n.AuthorFamily,
-				Cwd: n.Cwd, Worktree: nodeWorktree(n.Worktree), NoWorktree: n.Worktree == "none", Account: n.Account,
+				Cwd: n.Cwd, Worktree: nodeWorktree(n.Worktree), NoWorktree: n.Worktree == "none", Account: n.Account, QuotaReroute: true,
 			})
 			if err != nil {
 				if strings.Contains(err.Error(), "is full") {
@@ -608,7 +608,7 @@ func dagRun(runFlag string, timeout time.Duration, out io.Writer) (*dagState, er
 				continue
 			}
 			st.Nodes[name].Status, st.Nodes[name].Worker, st.Nodes[name].Started = "running", w.Name, time.Now()
-			fmt.Fprintf(out, "%s\tstarted\t%s (%s)\n", name, w.Name, n.Model)
+			fmt.Fprintf(out, "%s\tstarted\t%s (%s)\n", name, w.Name, w.Key)
 			if err := collect(timings.DagStartWait); err != nil {
 				return st, err
 			}

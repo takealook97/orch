@@ -176,6 +176,7 @@ func (rp *reaper) supervise(w *Worker, log io.Writer) {
 	}
 	if quotaText(screen) {
 		delete(rp.stalled, w.Name)
+		noteQuota(rp.runID, w, screen)
 		alert("usage quota is exhausted; run orch fallback " + w.Name)
 		return
 	}
@@ -215,6 +216,7 @@ func (rp *reaper) onRolloutIncident(w *Worker, inc incident, screen string, stam
 		return
 	}
 	if quotaText(screen) {
+		noteQuota(rp.runID, w, screen)
 		alert("usage quota is exhausted; run orch fallback " + w.Name)
 		return
 	}

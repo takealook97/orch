@@ -38,6 +38,8 @@ type spawnOpts struct {
 	Tried          []string
 	TriedAccounts  []string
 	Fallback       string
+	IgnoreQuota    bool // start even when the key's kind and account are in quota cooldown
+	QuotaReroute   bool // DAG node: start on the next fallback key instead of refusing
 }
 
 func requireHead() error {
@@ -338,6 +340,22 @@ func spawn(o spawnOpts) (*Worker, error) {
 		crPath = path
 		if err != nil {
 			return nil, "", err
+		}
+		gated, quotaEvent, err := quotaGate(o, m, acc.Label, authors, criticsOf(r, o.Reviews), time.Now())
+		if err != nil {
+			return nil, "", err
+		}
+		if gated.Key != m.Key {
+			o.Tried = append(slices.Clone(o.Tried), m.Key)
+			if m, resolvedID, _, err = freezeModel(gated); err != nil {
+				return nil, "", err
+			}
+			if acc, crPath, err = paneAccount(o.Account, m.Kind, o.Exclude); err != nil {
+				return nil, "", err
+			}
+			if err := withRun(r.ID, func(cur *Run) error { cur.event("%s", quotaEvent); return nil }); err != nil {
+				return nil, "", err
+			}
 		}
 		var wt worktreeState
 		if o.Role == "produce" || o.Role == "integrate" {

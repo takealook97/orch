@@ -94,6 +94,8 @@ Test `fakeCLI` fixtures place failing sentinels for `codex`, `claude`, `agy`, `g
 
 ## Provider failures and recovery
 
+Quota cooldown: when `orch wait` or the reaper sees a provider quota screen on a pane worker, orch records the CLI kind and account in `~/.orch/quota.json` with the time it was seen and a reset time read from the screen (`in 2h 15m`, `in 45 minutes`, `at 3:00 pm`, `at 15:00`), or `ORCH_QUOTA_COOLDOWN` later when the screen gives none (Go duration, default `3h`, capped at 24h; `0` disables recording and checking). Until then `orch spawn` on a key of that kind and account fails before opening a pane, naming the next key of the purpose chain; `--ignore-quota` starts it anyway. Fallback respawns are exempt, and DAG pane nodes start on the next eligible fallback key (run event `quota cooldown: <node> starts on <key> instead of <key>`) or on their own key when none is eligible. cr-rotated panes have no fixed account and are neither recorded nor checked. A worker of the same kind and account that started after the stop and is collected as done clears the entry. `orch ask` and `orch do` are unaffected.
+
 A provider process exiting zero does not establish success: nonempty denied_actions or an empty response fail the task and prevent ask caching, including reuse of older denied-result caches. Inspect output.log and resolve the specific permission before retrying; orch does not change global permissions. Structured provider envelopes are never substituted for an empty answer. Failed writing tasks still capture changed paths for scope review, but skip final tests and completion commits.
 
 Commits made in a shared checkout are not attributed to pane workers; writers should use orch worktrees.
