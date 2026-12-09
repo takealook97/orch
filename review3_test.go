@@ -48,6 +48,39 @@ func TestScopeDeadTaskAfterWaitNotAttributed(t *testing.T) {
 	}
 }
 
+func TestScopeDeadTaskWithoutHeartbeatNotAttributed(t *testing.T) {
+	scopeEnv(t)
+	cwd := t.TempDir()
+	scopeRepo(t, cwd)
+	r := scopeRun(t)
+	now := time.Now()
+	old := now.Add(-72 * time.Hour)
+	task := &Task{ID: "task-1", Run: r.ID, Kind: "do", Status: "running", Cwd: cwd, Own: []string{"foreign.txt"},
+		Pid: deadPid(t), Started: old, Dir: taskPath(r.ID, "task-1")}
+	os.MkdirAll(taskPath(r.ID, "task-1"), 0700)
+	if err := writeTask(task); err != nil {
+		t.Fatal(err)
+	}
+	withRun(r.ID, func(x *Run) error { x.Tasks = append(x.Tasks, task); return nil })
+	if _, err := waitWorkers(r.ID, []string{"task-1"}, time.Second, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readTask(r.ID, "task-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != "failed" || !got.Finished.Equal(got.Started) {
+		t.Fatalf("status=%s started=%v finished=%v", got.Status, got.Started, got.Finished)
+	}
+	os.WriteFile(filepath.Join(cwd, "foreign.txt"), []byte("x"), 0600)
+	addScopeWorker(t, r.ID, &Worker{Name: "p", Role: "produce", Cwd: cwd, Status: "closed", Prompted: now.Add(-time.Hour)}, "- base commit: none\n- Owned files (glob): owned.txt\n")
+	out, st, _ := collectWorker(r.ID, "p")
+	loaded, _ := loadRun(r.ID)
+	if st != "failed" || loaded.worker("p").FailCause != FailScopeViolation {
+		t.Fatalf("st=%s cause=%s out=%s", st, loaded.worker("p").FailCause, out)
+	}
+}
+
 // crit-fix 4: a legacy pending task without Queued or Started has no interval.
 func TestScopeLegacyPendingTaskNotAttributed(t *testing.T) {
 	scopeEnv(t)
