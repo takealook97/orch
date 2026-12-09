@@ -532,7 +532,7 @@ func TestExcerptKeepsCompileErrorAndMarksTruncation(t *testing.T) {
 func TestTestTimeoutStatus(t *testing.T) {
 	taskEnv(t)
 	var out, errout bytes.Buffer
-	code := run([]string{"test", "--timeout", "200", "--json", "sleep 5"}, strings.NewReader(""), &out, &errout)
+	code := run([]string{"test", "--timeout", "200ms", "--json", "sleep 5"}, strings.NewReader(""), &out, &errout)
 	if code != 1 || !strings.Contains(out.String(), `"status":"timeout"`) {
 		t.Fatalf("%d %s %s", code, out.String(), errout.String())
 	}

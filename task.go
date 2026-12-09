@@ -1217,7 +1217,9 @@ func taskCommand(kind string, args []string, stdout, stderr io.Writer) int {
 	worktree := fs.String("worktree", "", "worktree directory")
 	noWorktree := fs.Bool("no-worktree", false, "disable automatic writer isolation")
 	background := fs.Bool("background", false, "run in background")
-	timeout := fs.Int("timeout", 0, "milliseconds")
+	var timeoutVal timeoutFlag
+	fs.Var(&timeoutVal, "timeout", "milliseconds, or a duration such as 90s or 5m")
+	timeout := (*int)(&timeoutVal)
 	account := fs.String("account", "auto", "auto|same|hook")
 	asJSON := fs.Bool("json", false, "JSON output")
 	maxLines := fs.Int("max-lines", 40, "test excerpt lines")
@@ -1230,7 +1232,7 @@ func taskCommand(kind string, args []string, stdout, stderr io.Writer) int {
 		fs.StringVar(&fixOf, "fix-of", "", "fix shard")
 	}
 	if kind == "test" && len(args) == 1 && (args[0] == "--help" || args[0] == "-h") {
-		fmt.Fprintln(stdout, `Usage: orch test [--fresh] [--cwd DIR] [--max-lines N] [--timeout MS] [--json] "CMD"`)
+		fmt.Fprintln(stdout, `Usage: orch test [--fresh] [--cwd DIR] [--max-lines N] [--timeout MS|DURATION] [--json] "CMD"`)
 		fs.SetOutput(stdout)
 		fs.PrintDefaults()
 		return 0
