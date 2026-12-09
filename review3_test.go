@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -166,15 +165,13 @@ func TestAppWaitReadyInventoryProbeBounded(t *testing.T) {
 		}
 		return []byte(`{}`), nil
 	}
-	const probe = 400 * time.Millisecond
-	appRun = func(args ...string) ([]byte, error) {
-		time.Sleep(probe)
-		return nil, errors.New("app slow")
-	}
+	// A real command, so the probe's own bound is what stops it; a mock cannot be interrupted.
+	appRun = defaultAppRun
+	fakeInventory(t, "sleep 30")
 	start := time.Now()
 	err := appWaitReady("tw", "/cwd")
-	if took := time.Since(start); took > 150*time.Millisecond {
-		t.Fatalf("readiness took %v with a %v probe", took, probe)
+	if took := time.Since(start); took > 10*time.Second {
+		t.Fatalf("readiness took %v with a 30s probe", took)
 	}
 	if err == nil || !strings.Contains(err.Error(), "not ready") || strings.Contains(err.Error(), "disappeared") {
 		t.Fatalf("err %v", err)

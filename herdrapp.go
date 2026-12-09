@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -29,7 +30,18 @@ func withoutHCTerminal(env []string) []string {
 }
 
 var hcRun = func(args ...string) ([]byte, error) { return muxCommand("hc", args...) }
-var appRun = func(args ...string) ([]byte, error) { return muxCommand("herdr-app", args...) }
+var appRun = defaultAppRun
+
+func defaultAppRun(args ...string) ([]byte, error) { return muxCommand("herdr-app", args...) }
+
+// appRunWithin runs an app command under its own time bound. When appRun has been replaced
+// (tests, wrappers) the replacement answers and carries its own bound.
+func appRunWithin(timeout time.Duration, args ...string) ([]byte, error) {
+	if reflect.ValueOf(appRun).Pointer() != reflect.ValueOf(defaultAppRun).Pointer() {
+		return appRun(args...)
+	}
+	return boundedControl("herdr-app", args, withoutHCTerminal(os.Environ()), timeout)
+}
 
 // Each request uses a bounded connect session; document versions protect writes across sessions.
 var hcRPC = func(method string, params any) (json.RawMessage, error) {
@@ -104,8 +116,11 @@ type appInventory struct {
 }
 
 func appList() (appInventory, error) {
+	return parseAppList(appRun("ls"))
+}
+
+func parseAppList(out []byte, err error) (appInventory, error) {
 	var ls appInventory
-	out, err := appRun("ls")
 	if err == nil {
 		err = json.Unmarshal(out, &ls)
 	}
@@ -212,6 +227,10 @@ func appAddress(id string) string {
 }
 func appPane(id string) (string, string, string, error) {
 	ls, err := appList()
+	return findAppPane(ls, err, id)
+}
+
+func findAppPane(ls appInventory, err error, id string) (string, string, string, error) {
 	if err != nil {
 		return "", "", "", err
 	}
@@ -411,23 +430,17 @@ func appTerminalTail(address string, n int) string {
 	return tail
 }
 
-// inventoryMissesBy runs the inventory probe only while readiness time remains and
-// stops waiting for it at the deadline; a probe that has not answered proves nothing.
+// inventoryMissesBy runs the inventory probe only while readiness time remains. The probe
+// runs synchronously under a bound that kills its process group, so nothing outlives the
+// deadline; a probe that has not answered proves nothing.
 func inventoryMissesBy(address string, deadline time.Time) bool {
-	left := time.Until(deadline)
+	left := min(time.Until(deadline), controlTimeout)
 	if left <= 0 {
 		return false
 	}
-	answer := make(chan bool, 1)
-	go func() { answer <- appInventoryMisses(address) }()
-	timer := time.NewTimer(left)
-	defer timer.Stop()
-	select {
-	case missed := <-answer:
-		return missed
-	case <-timer.C:
-		return false
-	}
+	ls, err := parseAppList(appRunWithin(left, "ls"))
+	_, _, _, err = findAppPane(ls, err, address)
+	return err != nil && errors.Is(err, errAppAbsent)
 }
 
 func appWaitReady(address, cwd string) error {
