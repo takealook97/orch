@@ -289,6 +289,30 @@ func gitOutput(dir string, args ...string) (string, error) {
 type worktreeState struct {
 	Dir, Branch, Base, Cwd, Start string
 	Auto                          bool
+	// Created is set only when this call's own git worktree add succeeded.
+	Created bool
+}
+
+// discardWorktree removes a worktree and branch this call created, without force.
+// It does nothing unless Created is set.
+func discardWorktree(state worktreeState) error {
+	if !state.Created {
+		return nil
+	}
+	if _, err := gitOutput(state.Base, "worktree", "remove", state.Dir); err != nil {
+		return err
+	}
+	_, err := gitOutput(state.Base, "branch", "-d", state.Branch)
+	return err
+}
+
+// discardOnError discards a worktree created for a spawn that then failed, and
+// names what was left behind when the removal fails.
+func discardOnError(state worktreeState, err error) error {
+	if derr := discardWorktree(state); derr != nil {
+		return fmt.Errorf("%w; worktree left at %s (branch %s): %v", err, state.Dir, state.Branch, derr)
+	}
+	return err
 }
 
 func spawnWorktree(r *Run, o spawnOpts, out io.Writer) (worktreeState, error) {
@@ -393,6 +417,7 @@ func prepareWorktree(runID, name, cwd, explicit string, disabled bool, out io.Wr
 		return state, fmt.Errorf("refusing to add a worktree to %s", root)
 	}
 	_, err := gitOutput(root, "worktree", "add", "-b", state.Branch, state.Dir, "HEAD")
+	state.Created = err == nil
 	if err == nil && state.Auto {
 		realCwd, _ := filepath.Abs(cwd)
 		if real, e := filepath.EvalSymlinks(realCwd); e == nil {

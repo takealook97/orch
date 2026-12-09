@@ -337,31 +337,17 @@ func spawn(o spawnOpts) (*Worker, error) {
 		}
 
 		acc, path, err := paneAccount(o.Account, m.Kind, o.Exclude)
-		crPath = path
 		if err != nil {
 			return nil, "", err
 		}
-		gated, quotaEvent, err := quotaGate(o, m, acc, authors, criticsOf(r, o.Reviews), time.Now())
-		if err != nil {
-			return nil, "", err
-		}
-		if gated.Key != m.Key {
-			o.Tried = append(slices.Clone(o.Tried), m.Key)
-			if m, resolvedID, _, err = freezeModel(gated); err != nil {
-				return nil, "", err
-			}
-			if acc, crPath, err = paneAccount(o.Account, m.Kind, o.Exclude); err != nil {
-				return nil, "", err
-			}
-			if err := withRun(r.ID, func(cur *Run) error { cur.event("%s", quotaEvent); return nil }); err != nil {
-				return nil, "", err
-			}
-		}
+		// Only produce and integrate create a worktree. Every error return from here
+		// until the worker is recorded discards a worktree this call created.
 		var wt worktreeState
+		discard := func(err error) (*Worker, string, error) { return nil, "", discardOnError(wt, err) }
 		if o.Role == "produce" || o.Role == "integrate" {
 			wt, err = spawnWorktree(r, o, os.Stderr)
 			if err != nil {
-				return nil, "", err
+				return discard(err)
 			}
 			o.Worktree = wt.Dir
 		}
@@ -379,6 +365,21 @@ func spawn(o spawnOpts) (*Worker, error) {
 		// Work (and trust) the real location, never a symlink name that points elsewhere.
 		if real, err := filepath.EvalSymlinks(cwd); err == nil {
 			cwd = real
+		}
+		// The quota check runs once, where the launch directory is final.
+		choice, quotaEvent, err := quotaGate(o, m, acc, path, cwd, authors, criticsOf(r, o.Reviews), time.Now())
+		if err != nil {
+			return discard(err)
+		}
+		acc, crPath = choice.Account, choice.Path
+		if choice.Model.Key != m.Key {
+			o.Tried = append(slices.Clone(o.Tried), m.Key)
+			if m, resolvedID, _, err = freezeModel(choice.Model); err != nil {
+				return discard(err)
+			}
+			if err := withRun(r.ID, func(cur *Run) error { cur.event("%s", quotaEvent); return nil }); err != nil {
+				return discard(err)
+			}
 		}
 		env := append([]string{"ORCH_ROLE=worker", "ORCH_RUN=" + r.ID, "ORCH_WORKER=" + o.Name, "ORCH_MODEL=" + m.Key}, acc.Env...)
 		noDaemon = backend() == "app" || envHas(env, "CR_CODEX_NO_DAEMON=1")
@@ -413,7 +414,7 @@ func spawn(o spawnOpts) (*Worker, error) {
 			pane, tab, err = placeWorker(r, l, cwd, env)
 		}
 		if err != nil {
-			return nil, "", err
+			return discard(err)
 		}
 		triedAcc := slices.Clone(o.TriedAccounts)
 		if acc.Label != "" && !slices.Contains(triedAcc, acc.Label) && o.Account == "hook" {
@@ -466,7 +467,7 @@ func spawn(o spawnOpts) (*Worker, error) {
 				}
 				return nil
 			})
-			return nil, "", err
+			return discard(err)
 		}
 		if warningFamily != "" {
 			fmt.Fprintf(os.Stderr, "orch: warning: every producer in this run shares the Head family (%s); choose the family by contract fit, not by the Head's own family\n", warningFamily)

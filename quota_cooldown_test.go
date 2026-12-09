@@ -145,18 +145,18 @@ func TestQuotaCooldown(t *testing.T) {
 		m, _ := modelByKey("gemini-medium-m")
 		_ = recordQuota("agy", "same", "", m.Key, "", "r/w", time.Now())
 		base := spawnOpts{Name: "n", Role: roleNeutral, Purpose: roleNeutral}
-		if _, _, err := quotaGate(base, m, Account{Label: "same"}, nil, nil, time.Now()); err == nil {
+		if _, _, err := quotaGate(base, m, Account{Label: "same"}, "", "", nil, nil, time.Now()); err == nil {
 			t.Fatal("expected refusal")
 		}
 		for name, o := range map[string]spawnOpts{
 			"ignore":   {Name: "n", Role: roleNeutral, IgnoreQuota: true},
 			"fallback": {Name: "n", Role: roleNeutral, Fallback: "old"},
 		} {
-			if got, _, err := quotaGate(o, m, Account{Label: "same"}, nil, nil, time.Now()); err != nil || got.Key != m.Key {
-				t.Errorf("%s: %v %s", name, err, got.Key)
+			if got, _, err := quotaGate(o, m, Account{Label: "same"}, "", "", nil, nil, time.Now()); err != nil || got.Model.Key != m.Key {
+				t.Errorf("%s: %v %s", name, err, got.Model.Key)
 			}
 		}
-		if _, _, err := quotaGate(base, m, Account{Label: "other"}, nil, nil, time.Now()); err != nil {
+		if _, _, err := quotaGate(base, m, Account{Label: "other"}, "", "", nil, nil, time.Now()); err != nil {
 			t.Errorf("other account refused: %v", err)
 		}
 	})
@@ -194,18 +194,18 @@ func TestQuotaCooldown(t *testing.T) {
 		authors := []string{familyAnthropic}
 		next, _ := nextFallback(roleNeutral, m.Key, roleNeutral, authors, nil, nil)
 		o := spawnOpts{Name: "node", Role: roleNeutral, Purpose: roleNeutral, QuotaReroute: true}
-		got, ev, err := quotaGate(o, m, Account{Label: "same"}, authors, nil, time.Now())
-		if err != nil || got.Key != next.Key || ev != "quota cooldown: node starts on "+next.Key+" instead of gemini-medium-m" {
-			t.Fatalf("reroute: %v %s %q", err, got.Key, ev)
+		got, ev, err := quotaGate(o, m, Account{Label: "same"}, "", "", authors, nil, time.Now())
+		if err != nil || got.Model.Key != next.Key || ev != "quota cooldown: node starts on "+next.Key+" instead of gemini-medium-m" {
+			t.Fatalf("reroute: %v %s %q", err, got.Model.Key, ev)
 		}
 		o.resumeDAG = true
-		if got, _, err := quotaGate(o, m, Account{Label: "same"}, authors, nil, time.Now()); err != nil || got.Key != m.Key {
-			t.Fatalf("resumed node rerouted: %v %s", err, got.Key)
+		if got, _, err := quotaGate(o, m, Account{Label: "same"}, "", "", authors, nil, time.Now()); err != nil || got.Model.Key != m.Key {
+			t.Fatalf("resumed node rerouted: %v %s", err, got.Model.Key)
 		}
 		// No purpose chain: launch on the original key.
 		o = spawnOpts{Name: "node", Role: roleNeutral, QuotaReroute: true}
-		if got, ev, err := quotaGate(o, m, Account{Label: "same"}, authors, nil, time.Now()); err != nil || got.Key != m.Key || ev != "" {
-			t.Fatalf("no eligible key: %v %s %q", err, got.Key, ev)
+		if got, ev, err := quotaGate(o, m, Account{Label: "same"}, "", "", authors, nil, time.Now()); err != nil || got.Model.Key != m.Key || ev != "" {
+			t.Fatalf("no eligible key: %v %s %q", err, got.Model.Key, ev)
 		}
 	})
 }

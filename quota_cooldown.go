@@ -337,88 +337,118 @@ func clearQuotaAfterDone(w *Worker, status string) {
 
 var errQuotaCooldown = errors.New("quota exhausted")
 
-// candidateAccount resolves the account a candidate kind would really launch with,
-// the way spawn does: the pane account mode for hook, best and cr, else the shared
-// labels as the kind's own Head login. ok is false when it cannot be resolved.
-func candidateAccount(o spawnOpts, kind string, acc Account) (Account, bool) {
-	if o.Account == "hook" || o.Account == "best" || acc.Label == "cr" {
-		got, _, err := paneAccount(o.Account, kind, o.Exclude)
-		return got, err == nil
-	}
-	if acc.Label == "same" || acc.Label == "default" {
-		return sameAccount(kind), true
-	}
-	return acc, true
+// launchChoice is the key a spawn starts on, with the account and wrapper path it launches with.
+type launchChoice struct {
+	Model   Model
+	Account Account
+	Path    string
 }
 
-// quotaLaunchDir is the directory spawn launches in before a worktree exists.
-func quotaLaunchDir(o spawnOpts) string {
-	dir := o.Cwd
-	if o.Worktree != "" {
-		dir = o.Worktree
-	}
-	if dir == "" {
-		dir, _ = os.Getwd()
-	}
-	return dir
+// quotaAccounts resolves pane accounts for one quota check: each kind at most once,
+// through the same call the launch uses, seeded with the account spawn already has.
+type quotaAccounts struct {
+	mode    string
+	exclude []string
+	got     map[string]launchChoice
+	failed  map[string]bool
 }
 
-// quotaCooling reports whether a candidate key would itself be refused for cooldown,
-// or cannot be checked because its account does not resolve.
-func quotaCooling(o spawnOpts, m Model, acc Account, now time.Time) bool {
-	cand, ok := candidateAccount(o, m.Kind, acc)
-	if !ok {
-		return true
+func newQuotaAccounts(o spawnOpts, kind string, acc Account, path string) *quotaAccounts {
+	return &quotaAccounts{
+		mode: o.Account, exclude: o.Exclude,
+		got:    map[string]launchChoice{kind: {Account: acc, Path: path}},
+		failed: map[string]bool{},
 	}
-	_, cooling := quotaActive(m.Kind, cand.Label, accountProfile(m.Kind, cand, quotaLaunchDir(o)), now)
-	return cooling
 }
 
-// quotaFallback walks the purpose chain for the first candidate that is not in
-// cooldown under the account it would launch with, and that spawn's own
-// pre-launch validation would accept.
-func quotaFallback(o spawnOpts, m Model, acc Account, authors, critics []string, now time.Time) (Model, bool) {
+func (q *quotaAccounts) resolve(kind string) (Account, string, bool) {
+	if c, ok := q.got[kind]; ok {
+		return c.Account, c.Path, true
+	}
+	if q.failed[kind] {
+		return Account{}, "", false
+	}
+	acc, path, err := paneAccount(q.mode, kind, q.exclude)
+	if err != nil {
+		q.failed[kind] = true
+		return Account{}, "", false
+	}
+	q.got[kind] = launchChoice{Account: acc, Path: path}
+	return acc, path, true
+}
+
+// quotaCooling reports whether an account is in cooldown for a kind, as seen from
+// the launch directory. A label that names no single login is never cooling.
+func quotaCooling(kind string, acc Account, cwd string, now time.Time) (quotaEntry, bool) {
+	return quotaActive(kind, acc.Label, accountProfile(kind, acc, cwd), now)
+}
+
+// quotaFallback walks the purpose chain for the first candidate that spawn's own
+// pre-launch validation accepts. With check set, the candidate's account is resolved
+// and a candidate that fails to resolve or is in cooldown is skipped; the chosen
+// key comes back with the account and wrapper path it launches with.
+func quotaFallback(o spawnOpts, m Model, accounts *quotaAccounts, check bool, cwd string, authors, critics []string, now time.Time) (launchChoice, bool) {
 	if o.Purpose == "" {
-		return Model{}, false
+		return launchChoice{}, false
 	}
 	tried := slices.Clone(o.Tried)
 	for {
 		next, ok := nextFallback(o.Purpose, m.Key, o.Role, authors, critics, tried)
 		if !ok {
-			return Model{}, false
+			return launchChoice{}, false
 		}
 		tried = append(tried, next.Key)
-		if checkFrontierUse(next.Key, o.Role, o.Purpose) != nil || checkMediumReason(next.Key, o.Role, o.Reason) != nil || quotaCooling(o, next, acc, now) {
+		if checkFrontierUse(next.Key, o.Role, o.Purpose) != nil || checkMediumReason(next.Key, o.Role, o.Reason) != nil {
 			continue
 		}
-		return next, true
+		if !check {
+			return launchChoice{Model: next}, true
+		}
+		acc, path, ok := accounts.resolve(next.Kind)
+		if !ok {
+			continue
+		}
+		if _, cooling := quotaCooling(next.Kind, acc, cwd, now); cooling {
+			continue
+		}
+		return launchChoice{Model: next, Account: acc, Path: path}, true
 	}
 }
 
-// quotaGate decides a spawn on a key in cooldown. It returns the model to start
-// and, when a DAG node is rerouted, the run event to record.
-func quotaGate(o spawnOpts, m Model, acc Account, authors, critics []string, now time.Time) (Model, string, error) {
+// quotaGate decides a spawn on a key in cooldown, checked from cwd, the directory
+// the worker launches in. It returns the key, account and wrapper path to start
+// with and, when a DAG node is rerouted, the run event to record.
+func quotaGate(o spawnOpts, m Model, acc Account, path, cwd string, authors, critics []string, now time.Time) (launchChoice, string, error) {
+	keep := launchChoice{Model: m, Account: acc, Path: path}
 	if o.IgnoreQuota || o.Fallback != "" {
-		return m, "", nil
+		return keep, "", nil
 	}
-	e, ok := quotaActive(m.Kind, acc.Label, accountProfile(m.Kind, acc, quotaLaunchDir(o)), now)
+	e, ok := quotaCooling(m.Kind, acc, cwd, now)
 	if !ok {
-		return m, "", nil
+		return keep, "", nil
 	}
 	if o.QuotaReroute && o.resumeDAG {
-		return m, "", nil
+		return keep, "", nil
 	}
-	next, hasNext := quotaFallback(o, m, acc, authors, critics, now)
+	accounts := newQuotaAccounts(o, m.Kind, acc, path)
+	// A manual refusal under hook-selected accounts names the next key without
+	// resolving its account, so no account hook runs for a key that may never start.
+	check := o.QuotaReroute || (o.Account != "hook" && o.Account != "best")
+	next, hasNext := quotaFallback(o, m, accounts, check, cwd, authors, critics, now)
 	if o.QuotaReroute {
 		if !hasNext {
-			return m, "", nil
+			return keep, "", nil
 		}
-		return next, fmt.Sprintf("quota cooldown: %s starts on %s instead of %s", o.Name, next.Key, m.Key), nil
+		return next, fmt.Sprintf("quota cooldown: %s starts on %s instead of %s", o.Name, next.Model.Key, m.Key), nil
 	}
 	const stamp = "2006-01-02 15:04"
 	msg := fmt.Sprintf("%s %v for %s account %s (seen %s, until %s)", m.Key, errQuotaCooldown, m.Kind, acc.Label, e.Seen.Local().Format(stamp), e.Until.Local().Format(stamp))
 	if hasNext {
-		return m, "", fmt.Errorf("%s; next in %s chain: %s; rerun with --model %s or pass --ignore-quota", msg, o.Purpose, next.Key, next.Key)
+		note := ""
+		if !check {
+			note = " (account not checked)"
+		}
+		return keep, "", fmt.Errorf("%s; next in %s chain: %s%s; rerun with --model %s or pass --ignore-quota", msg, o.Purpose, next.Model.Key, note, next.Model.Key)
 	}
-	return m, "", fmt.Errorf("%s; pass --ignore-quota", msg)
+	return keep, "", fmt.Errorf("%s; pass --ignore-quota", msg)
 }

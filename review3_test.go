@@ -104,8 +104,8 @@ func TestScopeLegacyPendingTaskNotAttributed(t *testing.T) {
 	}
 }
 
-// crit-fix 2: in hook mode the fallback walk checks each candidate under the account
-// that candidate's kind would really launch with.
+// crit-fix 2: in hook mode a reroute checks each candidate under the account that
+// candidate's kind would really launch with; a manual refusal does not resolve it.
 func TestQuotaFallbackHookAccountPerKind(t *testing.T) {
 	quotaHome(t)
 	t.Setenv("ORCH_ACCOUNT_CMD", "echo LABEL=$1-user #")
@@ -118,13 +118,13 @@ func TestQuotaFallbackHookAccountPerKind(t *testing.T) {
 	m, _ := modelByKey("codex-low-h")
 	acc := Account{Label: "codex-user"}
 	o := spawnOpts{Name: "recon", Role: roleRecon, Purpose: "explore", Account: "hook"}
-	_, _, err := quotaGate(o, m, acc, nil, nil, now)
-	if err == nil || strings.Contains(err.Error(), "claude-low-h") {
-		t.Fatalf("refusal recommends a cooling account: %v", err)
+	_, _, err := quotaGate(o, m, acc, "", "", nil, nil, now)
+	if err == nil || !strings.Contains(err.Error(), "(account not checked)") {
+		t.Fatalf("refusal does not say the account was not checked: %v", err)
 	}
 	o.QuotaReroute = true
-	if got, _, err := quotaGate(o, m, acc, nil, nil, now); err != nil || strings.HasPrefix(got.Key, "claude-") {
-		t.Fatalf("reroute started on a cooling account: %v %s", err, got.Key)
+	if got, _, err := quotaGate(o, m, acc, "", "", nil, nil, now); err != nil || strings.HasPrefix(got.Model.Key, "claude-") {
+		t.Fatalf("reroute started on a cooling account: %v %s", err, got.Model.Key)
 	}
 }
 

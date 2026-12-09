@@ -57,27 +57,27 @@ func TestQuotaReviewFallbackSkipsCooling(t *testing.T) {
 	}
 	m, _ := modelByKey("codex-low-h")
 	acc := sameAccount("codex")
-	o := spawnOpts{Name: "recon", Role: roleRecon, Purpose: "explore"}
-	_, _, err := quotaGate(o, m, acc, nil, nil, now)
+	o := spawnOpts{Name: "recon", Role: roleRecon, Purpose: "explore", Account: "same"}
+	_, _, err := quotaGate(o, m, acc, "", "", nil, nil, now)
 	if err == nil || !strings.Contains(err.Error(), "next in explore chain: gemini-medium-m") {
 		t.Fatalf("refusal: %v", err)
 	}
 	o.QuotaReroute = true
-	got, ev, err := quotaGate(o, m, acc, nil, nil, now)
-	if err != nil || got.Key != "gemini-medium-m" || !strings.Contains(ev, "starts on gemini-medium-m") {
-		t.Fatalf("reroute: %v %s %q", err, got.Key, ev)
+	got, ev, err := quotaGate(o, m, acc, "", "", nil, nil, now)
+	if err != nil || got.Model.Key != "gemini-medium-m" || !strings.Contains(ev, "starts on gemini-medium-m") {
+		t.Fatalf("reroute: %v %s %q", err, got.Model.Key, ev)
 	}
 	// With every candidate cooling there is no next-key clause and the node keeps its key.
 	agy := sameAccount("agy")
 	if err := recordQuota("agy", agy.Label, accountProfile("agy", agy, ""), "gemini-medium-m", "", "r/g", now); err != nil {
 		t.Fatal(err)
 	}
-	got, ev, err = quotaGate(o, m, acc, nil, nil, now)
-	if err != nil || got.Key != m.Key || ev != "" {
-		t.Fatalf("no candidate reroute: %v %s %q", err, got.Key, ev)
+	got, ev, err = quotaGate(o, m, acc, "", "", nil, nil, now)
+	if err != nil || got.Model.Key != m.Key || ev != "" {
+		t.Fatalf("no candidate reroute: %v %s %q", err, got.Model.Key, ev)
 	}
 	o.QuotaReroute = false
-	if _, _, err := quotaGate(o, m, acc, nil, nil, now); err == nil || strings.Contains(err.Error(), "next in") {
+	if _, _, err := quotaGate(o, m, acc, "", "", nil, nil, now); err == nil || strings.Contains(err.Error(), "next in") {
 		t.Fatalf("no candidate refusal: %v", err)
 	}
 }
@@ -93,13 +93,13 @@ func TestQuotaReviewRerouteNeedsReason(t *testing.T) {
 	}
 	m, _ := modelByKey("codex-high-l")
 	o := spawnOpts{Name: "crit", Role: roleCritical, Purpose: "hard-impl", QuotaReroute: true}
-	got, _, err := quotaGate(o, m, acc, []string{"google"}, nil, now)
-	if err != nil || got.Key != "claude-medium-m" {
-		t.Fatalf("reroute without reason: %v %s", err, got.Key)
+	got, _, err := quotaGate(o, m, acc, "", "", []string{"google"}, nil, now)
+	if err != nil || got.Model.Key != "claude-medium-m" {
+		t.Fatalf("reroute without reason: %v %s", err, got.Model.Key)
 	}
 	o.Reason = "settle the lock order"
-	if got, _, _ := quotaGate(o, m, acc, []string{"google"}, nil, now); got.Key != "claude-high-m" {
-		t.Fatalf("reroute with reason: %s", got.Key)
+	if got, _, _ := quotaGate(o, m, acc, "", "", []string{"google"}, nil, now); got.Model.Key != "claude-high-m" {
+		t.Fatalf("reroute with reason: %s", got.Model.Key)
 	}
 }
 
