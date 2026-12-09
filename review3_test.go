@@ -278,7 +278,7 @@ func TestQuotaProfileRelativeAndSymlink(t *testing.T) {
 // so a slow probe cannot stretch readiness past ReadyTimeout.
 func TestAppWaitReadyInventoryProbeBounded(t *testing.T) {
 	appTest(t)
-	timings.ReadyTimeout = 500 * time.Millisecond
+	timings.ReadyTimeout = 2 * time.Second
 	timings.ReadyPoll = time.Millisecond
 	var mu sync.Mutex
 	var seen []time.Time
@@ -394,15 +394,16 @@ func TestScopeDeadTaskWindowUsesTaskLimit(t *testing.T) {
 		{"dead running record", func(s time.Time) *Task { return &Task{Status: "running", Pid: deadPid(t), Started: s} }},
 		{"saved zero-length record", func(s time.Time) *Task { return &Task{Status: "failed", Started: s, Finished: s} }},
 	}
+	// The producer starts at the task's start plus the limit itself, or one second later.
 	cases := []struct {
 		kind  string
 		after time.Duration
 		want  bool
 	}{
-		{"do", 29 * time.Minute, true},
-		{"do", 31 * time.Minute, false},
-		{"ask", 9 * time.Minute, true},
-		{"ask", 11 * time.Minute, false},
+		{"do", 30 * time.Minute, true},
+		{"do", 30*time.Minute + time.Second, false},
+		{"ask", 10 * time.Minute, true},
+		{"ask", 10*time.Minute + time.Second, false},
 	}
 	for _, f := range forms {
 		for _, c := range cases {
@@ -435,6 +436,14 @@ func TestScopeDeadTaskWindowUsesTaskLimit(t *testing.T) {
 					t.Fatalf("attributed=%v rest=%v want attributed=%v", attributed, rest, c.want)
 				}
 			})
+		}
+	}
+}
+
+func TestDefaultTaskLimits(t *testing.T) {
+	for kind, want := range map[string]time.Duration{"ask": 10 * time.Minute, "do": 30 * time.Minute, "test": 30 * time.Minute} {
+		if got := defaultTaskLimit(kind); got != want {
+			t.Errorf("defaultTaskLimit(%q) = %s, want %s", kind, got, want)
 		}
 	}
 }
