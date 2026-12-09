@@ -1,0 +1,176 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestCollectMeasurementReasons(t *testing.T) {
+	for _, tc := range []struct{ name, status, final, reason string }{
+		{"scope", "done", "failed", FailScopeViolation},
+		{"unchecked", "done", "failed", FailScopeUnchecked},
+		{"commit", "done", "failed", FailCommitFailed},
+		{"blocked", "blocked", "blocked", "blocked"},
+		{"partial", "partial", "partial", ""},
+		{"startup", "", "", FailStartFailed},
+		{"legacy", "done", "failed", FailScopeViolation},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ORCH_HOME", t.TempDir())
+			t.Setenv("ORCH_RUN", "")
+			t.Setenv("HERDR_PANE_ID", "w1:p1")
+			r, err := createRun("x", "light", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			w := &Worker{Name: "a", Role: roleProduce, Status: "closed", Result: r.resultPath("a")}
+			write := func(path, data string) {
+				t.Helper()
+				if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if tc.status != "" {
+				write(w.Result, "- status: "+tc.status+"\n")
+			}
+			switch tc.name {
+			case "scope", "legacy":
+				w.Cwd = t.TempDir()
+				base := scopeRepo(t, w.Cwd)
+				w.Contract = r.contractPath("a")
+				write(w.Contract, "- base commit: "+base+"\n- Owned files (glob): owned.txt\n")
+				write(filepath.Join(w.Cwd, "extra.txt"), "outside")
+			case "unchecked":
+				w.Cwd, w.Contract = t.TempDir(), r.contractPath("a")
+			case "commit":
+				w.Branch = "work"
+			}
+			if err := withRun(r.ID, func(r *Run) error { r.Workers = append(r.Workers, w); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if tc.name == "startup" {
+				abortWorker(r.ID, w.Name, errors.New("agent did not register"))
+			}
+			if tc.name == "legacy" {
+				if err := recordPaneCompletion(r.ID, w, "failed"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			msg, status, err := collectWorker(r.ID, w.Name)
+			if err != nil || status != tc.final {
+				t.Fatalf("status=%q err=%v output=%s", status, err, msg)
+			}
+			run, err := loadRun(r.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if tc.final == "failed" || tc.name == "startup" {
+				if got := run.worker(w.Name).FailCause; got != tc.reason {
+					t.Fatalf("saved cause %q", got)
+				}
+			}
+			if strings.Contains(msg, "conflicting duplicate") {
+				t.Errorf("collect printed a conflict warning:\n%s", msg)
+			}
+			rows, err := loadMeasurements()
+			if err != nil {
+				t.Fatal(err)
+			}
+			want := tc.reason
+			if tc.name == "legacy" {
+				want = "validation" // the stored row is kept
+			}
+			if len(rows) != 1 || rows[0].Reason != want {
+				t.Errorf("measurement rows=%+v, want one with %q\n%s", rows, want, msg)
+			}
+		})
+	}
+}
+
+func TestMeasurementReportCompatibility(t *testing.T) {
+	t.Setenv("ORCH_HOME", t.TempDir())
+	for _, row := range []struct{ id, reason string }{{"legacy-exit", "exit"}, {"legacy-pane", "validation"}} {
+		if err := recordMeasurement(Measurement{Version: 1, ID: row.id, Session: "review", Period: "run", Subject: "pane", Entity: "a", Phase: "execution", Source: "orch-completion-gate", Kind: "missing", Coverage: "unavailable", Event: "failure", Reason: row.reason}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	if err := measurementCommand([]string{"report"}, nil, &out); err != nil {
+		t.Fatal(err)
+	}
+	var report map[string]json.RawMessage
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"groups", "events", "n_total", "failure_reasons"} {
+		if _, ok := report[key]; !ok {
+			t.Errorf("missing %s", key)
+		}
+	}
+	var reasons map[string]int
+	if err := json.Unmarshal(report["failure_reasons"], &reasons); err != nil || reasons["exit"] != 1 || reasons["validation"] != 1 {
+		t.Fatalf("report %s err=%v", &out, err)
+	}
+}
+
+func TestTestCommandFailureReasons(t *testing.T) {
+	t.Setenv("ORCH_HOME", t.TempDir())
+	t.Setenv("ORCH_RUN", "")
+	t.Setenv("HERDR_PANE_ID", "w1:p1")
+	cwd := t.TempDir()
+	for _, tc := range []struct {
+		name, cwd, command string
+		limit              int
+		want               string
+	}{
+		{"exit", cwd, "exit 9", 30000, "test-exit"},
+		{"timeout", cwd, "sleep 2", 20, "test-timeout"},
+		{"did-not-start", filepath.Join(cwd, "missing"), "exit 0", 30000, "exit"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := createRun("x", "light", "", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out, stderr bytes.Buffer
+			code := testCommandCached(r.ID, tc.command, tc.cwd, 20, tc.limit, false, true, &out, &stderr)
+			if code != 1 {
+				t.Fatalf("code %d (%s %s)", code, &out, &stderr)
+			}
+			rows, err := loadMeasurements()
+			if err != nil || len(rows) == 0 {
+				t.Fatalf("rows=%+v err=%v", rows, err)
+			}
+			if got := rows[len(rows)-1].Reason; got != tc.want {
+				t.Errorf("got %q, want %q rows=%+v\n%s%s", got, tc.want, rows, &out, &stderr)
+			}
+		})
+	}
+}
+
+func TestPaneReplayDuplicateRules(t *testing.T) {
+	t.Setenv("ORCH_HOME", t.TempDir())
+	base := Measurement{Version: 1, ID: "a-completion-failed", Session: "s", Period: "run", Subject: "pane", Entity: "a", Phase: "execution", Source: "orch-completion-gate", Kind: "missing", Coverage: "unavailable", Event: "failure", Reason: "validation"}
+	if err := recordMeasurement(base); err != nil {
+		t.Fatal(err)
+	}
+	same := base
+	same.Reason = FailScopeViolation
+	if err := recordMeasurement(same); err != nil {
+		t.Errorf("reason-only difference warned: %v", err)
+	}
+	other := same
+	other.Phase = "review"
+	if err := recordMeasurement(other); err == nil || !strings.Contains(err.Error(), "conflicting duplicate") {
+		t.Errorf("other difference err=%v", err)
+	}
+	rows, _ := loadMeasurements()
+	if len(rows) != 1 || rows[0].Reason != "validation" {
+		t.Errorf("rows=%+v", rows)
+	}
+}

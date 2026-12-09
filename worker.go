@@ -607,8 +607,10 @@ func abortWorker(runID, name string, cause error) {
 	// The outcome comes from the close itself, under the Head lock, so a racing close by
 	// another process is reported as such.
 	outcome, cerr := closeWorkerOutcome(runID, name, "", actorAbort)
+	var recorded *Worker
 	_ = withRun(runID, func(r *Run) error {
 		if w := r.worker(name); w != nil {
+			recorded = w
 			w.Status = "failed"
 			w.FailCause, w.FailDetail = FailStartFailed, truncateRunes(cause.Error(), failDetailMax)
 			if outcome == closeNoPane && cerr == nil {
@@ -621,6 +623,12 @@ func abortWorker(runID, name string, cause error) {
 	})
 	if cerr != nil {
 		fmt.Fprintln(os.Stderr, "orch: could not close failed worker pane:", cerr)
+	}
+	if recorded != nil {
+		// Same completion ID as a later collect, so a repeat adds no second event.
+		if err := recordPaneCompletion(runID, recorded, "failed"); err != nil {
+			fmt.Fprintln(os.Stderr, "orch: warning: persist pane measurement:", err)
+		}
 	}
 }
 

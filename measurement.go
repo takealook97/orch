@@ -121,7 +121,7 @@ func recordTaskMeasurement(t *Task) error {
 		}
 		if len(t.ScopeViolations) > 0 {
 			m.Reason = "scope"
-		} else if t.Kind == "test" && m.Reason == "exit" {
+		} else if t.Kind == "test" && m.Reason == "exit" && (t.Test == nil || !t.Test.NotStarted) {
 			m.Reason = "test-exit"
 		} else if t.Kind == "test" && m.Reason == "timeout" {
 			m.Reason = "test-timeout"
@@ -203,6 +203,15 @@ func recordMeasurement(m Measurement) error {
 			y, _ := json.Marshal(b)
 			if string(x) == string(y) {
 				return nil
+			}
+			// Replay of a completion measured before reasons carried the cause.
+			if m.Period == "run" && m.Subject == "pane" {
+				a.Reason, b.Reason = "", ""
+				x, _ = json.Marshal(a)
+				y, _ = json.Marshal(b)
+				if string(x) == string(y) {
+					return nil
+				}
 			}
 			return fmt.Errorf("conflicting duplicate evidence %s", m.ID)
 		}

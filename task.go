@@ -35,6 +35,9 @@ type TestResult struct {
 	TimedOut   bool     `json:"timed_out,omitempty"`
 	// Interrupted is internal: orch itself was signalled while the test ran.
 	Interrupted bool `json:"-"`
+	// NotStarted: the shell never ran (for example a missing cwd), so the failure is not a
+	// test result. Persisted with omitempty because saveTask reloads the task from disk.
+	NotStarted bool `json:"not_started,omitempty"`
 }
 type Task struct {
 	CapacityRetries int               `json:"capacity_retries,omitempty"`
@@ -384,6 +387,7 @@ type execResult struct {
 	Code        int
 	Timed       bool // killed at the timeout
 	Interrupted bool // orch got SIGINT, SIGTERM or SIGHUP and stopped the child
+	NotStarted  bool // the command never ran: log open or process start failed
 	MS          int64
 }
 
@@ -401,7 +405,7 @@ func execLoggedMode(cwd, bin string, args []string, env []string, timeout time.D
 	}
 	log, err := os.OpenFile(logPath, flags, 0600)
 	if err != nil {
-		return execResult{Code: 1}, err
+		return execResult{Code: 1, NotStarted: true}, err
 	}
 	defer log.Close()
 	cmd := exec.Command(bin, args...)
@@ -419,7 +423,7 @@ func execLoggedMode(cwd, bin string, args []string, env []string, timeout time.D
 	defer signal.Stop(sigs)
 	start := time.Now()
 	if err = cmd.Start(); err != nil {
-		return execResult{Code: 1, MS: time.Since(start).Milliseconds()}, err
+		return execResult{Code: 1, MS: time.Since(start).Milliseconds(), NotStarted: true}, err
 	}
 	if started != nil {
 		started(cmd.Process.Pid)
@@ -901,7 +905,7 @@ const failContext = 10
 
 func executeTest(line, cwd string, maxLines, timeoutMS int, logPath string) (*TestResult, error) {
 	res, err := execLogged(cwd, "sh", []string{"-c", line}, os.Environ(), time.Duration(timeoutMS)*time.Millisecond, logPath, nil)
-	r := &TestResult{Cmd: line, ExitCode: res.Code, DurationMS: res.MS, Log: logPath, TimedOut: res.Timed, Interrupted: res.Interrupted}
+	r := &TestResult{Cmd: line, ExitCode: res.Code, DurationMS: res.MS, Log: logPath, TimedOut: res.Timed, Interrupted: res.Interrupted, NotStarted: res.NotStarted}
 	if err != nil {
 		return r, err
 	}
