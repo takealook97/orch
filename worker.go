@@ -216,6 +216,9 @@ func spawn(o spawnOpts) (*Worker, error) {
 		}
 	} else if _, ok := chains[o.Role]; ok {
 		o.Purpose = o.Role
+	} else if p := validDefaultPurpose(m.Key, o.Role); p != "" {
+		o.Purpose = p
+		fmt.Fprintf(os.Stderr, "orch: %s: purpose defaulted to %s (role %s, key %s)\n", o.Name, p, o.Role, m.Key)
 	}
 	if err := checkFrontierUse(m.Key, o.Role, o.Purpose); err != nil {
 		return nil, err

@@ -647,3 +647,35 @@ func modelsJSON() ([]modelJSON, error) {
 	}
 	return out, nil
 }
+
+// defaultPurposeChains lists, per role, the chains searched in order for a worker spawned without a purpose.
+var defaultPurposeChains = map[string][]string{
+	roleProduce: {"mech-impl", "impl", "hard-impl", "docs", "alt"},
+	roleRecon:   {"explore", "extract", "analysis", "web", "synthesis"},
+}
+
+// defaultPurpose returns the first listed chain for the role that contains the key, or "".
+func defaultPurpose(role, key string) string {
+	key = canonicalModelKey(key)
+	for _, name := range defaultPurposeChains[role] {
+		for _, k := range chains[name] {
+			if canonicalModelKey(k) == key {
+				return name
+			}
+		}
+	}
+	return ""
+}
+
+// validDefaultPurpose drops the default when it would fail a purpose-dependent check
+// that an empty purpose passes, so a spawn valid without a purpose stays valid.
+func validDefaultPurpose(key, role string) string {
+	return keepPurposeIfValid(key, role, defaultPurpose(role, key))
+}
+
+func keepPurposeIfValid(key, role, purpose string) string {
+	if purpose != "" && checkFrontierUse(key, role, purpose) != nil && checkFrontierUse(key, role, "") == nil {
+		return ""
+	}
+	return purpose
+}
