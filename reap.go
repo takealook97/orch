@@ -272,7 +272,7 @@ func (rp *reaper) once(log io.Writer) (bool, error) {
 		if rp.notWorking[w.Name] < 2 {
 			continue
 		}
-		if _, _, err := collectWorker(rp.runID, w.Name); err != nil {
+		if _, _, err := collectWorkerAs(rp.runID, w.Name, actorReap); err != nil {
 			fmt.Fprintf(log, "%s reap %s: %v\n", time.Now().Format(time.RFC3339), w.Name, err)
 			continue
 		}
@@ -280,8 +280,11 @@ func (rp *reaper) once(log io.Writer) (bool, error) {
 		if err := withRun(rp.runID, func(r *Run) error {
 			if x := r.worker(w.Name); x != nil && x.Pane == "" {
 				removed = true
-				x.Reaped = true
-				r.event("reap %s", w.Name)
+				// A close by actor reap already marked it; record the reap once.
+				if !x.Reaped {
+					x.Reaped = true
+					r.event("reap %s", w.Name)
+				}
 			}
 			return nil
 		}); err != nil {

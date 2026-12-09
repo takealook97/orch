@@ -3,15 +3,18 @@ package main
 import (
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 )
 
+// recordedWorktree is what orch recorded about one worktree: its branch and the directory of
+// the repository it was created from ("" when not recorded).
+type recordedWorktree struct{ branch, base string }
+
 // orchWorktreeDirs returns the canonical directories of every worktree orch recorded
-// (workers and tasks with a branch) across all runs, with the branches recorded for each.
-func orchWorktreeDirs() map[string][]string {
-	out := map[string][]string{}
+// (workers and tasks with a branch) across all runs, with what was recorded for each.
+func orchWorktreeDirs() map[string][]recordedWorktree {
+	out := map[string][]recordedWorktree{}
 	runs, err := allRuns()
 	if err != nil {
 		return out
@@ -22,15 +25,21 @@ func orchWorktreeDirs() map[string][]string {
 				continue
 			}
 			d := canonicalPath(*e.Dir)
-			out[d] = append(out[d], *e.Branch)
+			base := ""
+			if e.Base != nil {
+				base = *e.Base
+			}
+			out[d] = append(out[d], recordedWorktree{*e.Branch, base})
 		}
 	}
 	return out
 }
 
-// liveWorktree reports whether dir is still a checkout root with one of the recorded
-// branches checked out. A stale record must never hide a plain directory.
-func liveWorktree(dir string, branches []string) bool {
+// liveWorktree reports whether dir is still a checkout root with a recorded branch checked
+// out, and is a linked worktree of the repository it was recorded from (the checked root's
+// repository when no base was recorded). A stale record or an independent repository at the
+// same path must never hide a plain directory.
+func liveWorktree(dir, rootCommon string, recs []recordedWorktree) bool {
 	top, err := gitOutput(dir, "rev-parse", "--show-toplevel")
 	if err != nil || canonicalPath(strings.TrimSpace(top)) != dir {
 		return false
@@ -39,7 +48,32 @@ func liveWorktree(dir string, branches []string) bool {
 	if err != nil {
 		return false
 	}
-	return slices.Contains(branches, strings.TrimSpace(head))
+	common := gitCommonDir(dir)
+	if common == "" {
+		return false
+	}
+	for _, rec := range recs {
+		if rec.branch != strings.TrimSpace(head) {
+			continue
+		}
+		want := rootCommon
+		if rec.base != "" {
+			want = gitCommonDir(rec.base)
+		}
+		if want != "" && want == common {
+			return true
+		}
+	}
+	return false
+}
+
+// gitCommonDir returns the canonical common git directory of the repository at dir, or "".
+func gitCommonDir(dir string) string {
+	out, err := gitOutput(dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil || strings.TrimSpace(out) == "" {
+		return ""
+	}
+	return canonicalPath(strings.TrimSpace(out))
 }
 
 func canonicalPath(p string) string {
@@ -56,20 +90,21 @@ func underDir(p, dir string) bool {
 	return p == dir || strings.HasPrefix(p, dir+string(filepath.Separator))
 }
 
-// splitOrchWorktrees separates out-of-scope paths (relative to root) that equal or lie under
-// a live orch-recorded worktree from the rest. A worktree that is the checked root, or
-// contains it, is never used.
+// splitOrchWorktrees separates changed paths (relative to root) that equal or lie under a
+// live orch-recorded worktree of the same repository from the rest. A worktree that is the
+// checked root, or contains it, is never used.
 func splitOrchWorktrees(root string, bad []string) (excluded map[string]bool, rest []string) {
 	if len(bad) == 0 {
 		return nil, bad
 	}
 	root = canonicalPath(root)
 	dirs := orchWorktreeDirs()
+	rootCommon := gitCommonDir(root)
 	live := map[string]bool{}
 	isLive := func(d string) bool {
 		v, ok := live[d]
 		if !ok {
-			v = liveWorktree(d, dirs[d])
+			v = liveWorktree(d, rootCommon, dirs[d])
 			live[d] = v
 		}
 		return v
@@ -161,9 +196,13 @@ func openSpan(start, closed, now time.Time) span {
 	return span{start, end, true}
 }
 
-// taskSpan is when a task may have written. An open task counts as open only while alive;
+// taskSpan is when a task may have written. A task queued but never claimed has no interval.
+// An open task counts as open only while alive;
 // otherwise it ends at Finished, Started plus duration, or its last heartbeat plus one beat.
 func taskSpan(t *Task, now time.Time) span {
+	if !t.Queued.IsZero() && t.Started.IsZero() {
+		return span{} // queued and never claimed: it has not run
+	}
 	start := t.Started
 	if start.IsZero() {
 		start = t.Heartbeat

@@ -122,7 +122,7 @@ func waitWorkers(runFlag string, names []string, timeout time.Duration, fallback
 				continue
 			}
 			if st != "" {
-				detail, accepted, err := collectWorker(runID, name)
+				detail, accepted, err := collectWorkerAs(runID, name, actorWait)
 				if err != nil {
 					var closeFailure *workerCloseError
 					if errors.As(err, &closeFailure) {
@@ -584,6 +584,11 @@ func collect(runFlag, name string) (string, error) {
 
 // collectWorker is collect that also returns the worker's final status ("" without one).
 func collectWorker(runFlag, name string) (string, string, error) {
+	return collectWorkerAs(runFlag, name, actorCollect)
+}
+
+// collectWorkerAs is collectWorker that names actor in the close event of the pane it closes.
+func collectWorkerAs(runFlag, name, actor string) (string, string, error) {
 	runID, err := resolveRun(runFlag)
 	if err != nil {
 		return "", "", err
@@ -636,7 +641,7 @@ func collectWorker(runFlag, name string) (string, string, error) {
 		fmt.Fprintf(&b, "agent still working; pane left open\n")
 		return b.String(), "", nil
 	} else if w.Pane != "" {
-		if closeErr = closeWorker(runID, name, actorCollect); closeErr != nil {
+		if closeErr = closeWorker(runID, name, actor); closeErr != nil {
 			fmt.Fprintf(&b, "pane close failed: %v\n", closeErr)
 		} else {
 			fmt.Fprintf(&b, "pane closure confirmed\n")
@@ -672,13 +677,13 @@ func collectWorker(runFlag, name string) (string, string, error) {
 								parts = append(parts, fmt.Sprintf("%s (%s)", f, o))
 							}
 						}
-						fmt.Fprintf(&b, "changes attributed to other workers (not counted): %s\n", strings.Join(parts, ", "))
+						fmt.Fprintf(&b, "scope check excluded paths owned by another worker or task active in the same checkout: %s\n", strings.Join(parts, ", "))
 					}
 					bad = rest
 				}
 				if len(bad) > 0 && w.Branch == "" && w.Role != "" && !producerRole(w.Role) {
 					warning = strings.Join(bad, ", ")
-					fmt.Fprintf(&b, "scope warning (not counted as failure; read-only role in shared checkout): %s\n", warning)
+					fmt.Fprintf(&b, "scope warning: unattributed changes outside owned files in a shared checkout; the read-only worker's status is unchanged; review these paths: %s\n", warning)
 				} else if len(bad) > 0 {
 					st = "failed"
 					cause, detail = FailScopeViolation, "change outside owned files "+strings.Join(bad, ", ")
@@ -757,8 +762,11 @@ func collectWorker(runFlag, name string) (string, string, error) {
 			return b.String(), st, err
 		}
 	}
-	if err := markReported(runID, name); err != nil {
-		return b.String(), st, err
+	// The reaper reports to nobody: its mark stays until wait or collect reports the worker.
+	if actor != actorReap {
+		if err := markReported(runID, name); err != nil {
+			return b.String(), st, err
+		}
 	}
 	return b.String(), st, nil
 }
@@ -777,17 +785,31 @@ const (
 
 func closeWorker(runID, name, actor string) error { return closeWorkerAs(runID, name, "", actor) }
 
+// closeOutcome says what one close call did.
+type closeOutcome int
+
+const (
+	closeNoPane      closeOutcome = iota // the record had no pane, or another process recorded the close first
+	closeClosed                          // this call closed the pane
+	closeAlreadyGone                     // the pane was already absent from the mux when this call checked
+)
+
+func closeWorkerAs(runID, name, expect, actor string) error {
+	_, err := closeWorkerOutcome(runID, name, expect, actor)
+	return err
+}
+
 // closeWorkerAs closes name's pane and records actor in the close event. A non-empty expect is
 // the pane the caller observed: if the name now points at another pane (the worker was closed
 // and the name reused), nothing is closed. The reap actor also marks the worker as reaped so
-// wait and collect still report it.
-func closeWorkerAs(runID, name, expect, actor string) error {
+// wait and collect still report it. The outcome is decided under the Head lock.
+func closeWorkerOutcome(runID, name, expect, actor string) (closeOutcome, error) {
 	if actor == "" {
 		actor = "unknown"
 	}
 	unlock, err := lockHead(headID())
 	if err != nil {
-		return err
+		return closeNoPane, err
 	}
 	defer unlock()
 	var pane, terminal string
@@ -804,13 +826,13 @@ func closeWorkerAs(runID, name, expect, actor string) error {
 		return nil
 	})
 	if err != nil {
-		return err
+		return closeNoPane, err
 	}
 	if expect != "" && pane != expect {
-		return nil // the name was reused for a new worker; never close its pane
+		return closeNoPane, nil // the name was reused for a new worker; never close its pane
 	}
 	if pane == "" {
-		return cleanRunOverflowWarning(runID)
+		return closeNoPane, cleanRunOverflowWarning(runID)
 	}
 	var cerr error
 	gone := false
@@ -829,6 +851,7 @@ func closeWorkerAs(runID, name, expect, actor string) error {
 			gone = true
 		}
 	}
+	outcome := closeNoPane
 	persistErr := withRun(runID, func(r *Run) error {
 		w := r.worker(name)
 		if w == nil {
@@ -847,8 +870,9 @@ func closeWorkerAs(runID, name, expect, actor string) error {
 			}
 			w.Pane = ""
 			suffix := ""
+			outcome = closeClosed
 			if gone {
-				suffix = " already-gone"
+				suffix, outcome = " already-gone", closeAlreadyGone
 			}
 			r.event("close %s pane=%s by=%s pid=%d%s", name, pane, actor, os.Getpid(), suffix)
 			if actor == actorReap {
@@ -861,11 +885,11 @@ func closeWorkerAs(runID, name, expect, actor string) error {
 		return nil
 	})
 	if persistErr != nil {
-		return errors.Join(cerr, persistErr)
+		return closeNoPane, errors.Join(cerr, persistErr)
 	}
 	if cerr == nil {
 		if err := cleanRunOverflowWarning(runID); err != nil {
-			return err
+			return outcome, err
 		}
 		if backend() == "app" {
 			if err := normalizeAppLayouts(headID()); err != nil {
@@ -873,13 +897,13 @@ func closeWorkerAs(runID, name, expect, actor string) error {
 					r.event("warning: app layout normalization after close %s: %v", name, err)
 					return nil
 				}); persistErr != nil {
-					return persistErr
+					return outcome, persistErr
 				}
 			}
 		}
-		return nil
+		return outcome, nil
 	}
-	return cerr
+	return closeNoPane, cerr
 }
 
 // A confirmed pane close succeeds even if tab cleanup needs a later retry.

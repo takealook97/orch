@@ -84,6 +84,7 @@ type Task struct {
 	Pid       int       `json:"pid,omitempty"`
 	Pgid      int       `json:"pgid,omitempty"`
 	Heartbeat time.Time `json:"heartbeat,omitempty"`
+	Queued    time.Time `json:"queued,omitempty"`
 	Started   time.Time `json:"started,omitempty"`
 	Finished  time.Time `json:"finished,omitempty"`
 	Note      string    `json:"note,omitempty"`
@@ -266,7 +267,19 @@ func newTaskWithReason(id, kind, key, text, cwd, reason string) (*Task, error) {
 	})
 	return t, err
 }
+
+// taskFinal reports whether status ends a task.
+func taskFinal(status string) bool { return status != "" && status != "running" && status != "pending" }
+
+// stampTaskFinished sets Finished on the first save of a final status.
+func stampTaskFinished(t *Task) {
+	if taskFinal(t.Status) && t.Finished.IsZero() {
+		t.Finished = time.Now()
+	}
+}
+
 func saveTask(t *Task) error {
+	stampTaskFinished(t)
 	if err := writeTask(t); err != nil {
 		return err
 	}
@@ -646,6 +659,9 @@ func runTask(t *Task) error { return runTaskWithProviderStop(t, nil) }
 
 func runTaskWithProviderStop(t *Task, stop *providerStop) (retErr error) {
 	start := time.Now()
+	if t.Started.IsZero() {
+		t.Started = start
+	}
 	cacheKey, _ := os.ReadFile(filepath.Join(t.Dir, "ask-cache-key"))
 	stopBeat := heartbeat(t)
 	defer func() {
@@ -1057,6 +1073,9 @@ func claimTask(runID, id string) (*Task, error) {
 			return fmt.Errorf("task %s still has a live child process group %d", id, x.Pgid)
 		}
 		x.Pid, x.Pgid, x.Heartbeat = os.Getpid(), 0, time.Now()
+		if x.Started.IsZero() {
+			x.Started = x.Heartbeat
+		}
 		t = x
 		for i, existing := range r.Tasks {
 			if existing.ID == id {
@@ -1292,6 +1311,8 @@ func taskCommand(kind string, args []string, stdout, stderr io.Writer) int {
 	t.Account = *account
 	if *background {
 		t.Pid = 0 // the __task runner claims the task with its own pid
+		// Queue time is not execution: the runner stamps Started when it claims the task.
+		t.Queued, t.Started = t.Started, time.Time{}
 	}
 	if kind == "do" {
 		r, e := loadRun(t.Run)

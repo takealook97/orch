@@ -47,9 +47,10 @@ type Dag struct {
 func (n DagNode) inline() bool { return n.Run != "" || n.Pane != nil && !*n.Pane }
 
 // baseDir is where the node's contract base must resolve: the node directory, or the
-// directory a not-yet-created worktree is made from.
+// directory a not-yet-created worktree is made from. Only a pane node falls back, because
+// orch creates its worktree; an inline node runs in its worktree path as given.
 func (n DagNode) baseDir() string {
-	if d := n.dir(); isGitDir(d) || n.Worktree == "" || n.Worktree == "none" {
+	if d := n.dir(); n.inline() || isGitDir(d) || n.Worktree == "" || n.Worktree == "none" {
 		return d
 	}
 	return DagNode{Cwd: n.Cwd}.dir()

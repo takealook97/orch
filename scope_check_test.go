@@ -164,7 +164,7 @@ func TestScopeAttributesConcurrentWorkers(t *testing.T) {
 			addScopeWorker(t, r.ID, &Worker{Name: "rv", Role: "verify-critical", Cwd: cwd, Status: "closed", Started: prompted, Prompted: prompted}, "- base commit: none\n- Owned files (glob): none\n")
 			out, st, err := collectWorker(r.ID, "rv")
 			got, _ := loadRun(r.ID)
-			attributed := strings.Contains(out, "changes attributed to other workers (not counted)")
+			attributed := strings.Contains(out, "scope check excluded paths owned by another worker or task active in the same checkout")
 			if err != nil || st != "done" {
 				t.Fatalf("st=%s err=%v out=%s", st, err, out)
 			}
@@ -222,7 +222,7 @@ func TestReadOnlyRoleScopeWarning(t *testing.T) {
 						n++
 					}
 				}
-				if !strings.Contains(x.ScopeWarning, "extra.txt") || n != 1 || x.FailCause != "" || !strings.Contains(out, "scope warning (not counted as failure; read-only role in shared checkout)") {
+				if !strings.Contains(x.ScopeWarning, "extra.txt") || n != 1 || x.FailCause != "" || !strings.Contains(out, "scope warning: unattributed changes outside owned files in a shared checkout; the read-only worker's status is unchanged; review these paths:") {
 					t.Fatalf("x=%+v events=%d out=%s", x, n, out)
 				}
 			} else if x.FailCause != FailScopeViolation {

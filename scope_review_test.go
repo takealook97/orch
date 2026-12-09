@@ -85,7 +85,7 @@ func TestScopeAttributionRequiresSameRepository(t *testing.T) {
 	os.WriteFile(filepath.Join(a, "extra.txt"), []byte("x"), 0600)
 	addScopeWorker(t, r.ID, &Worker{Name: "p", Role: "produce", Cwd: a, Status: "closed", Prompted: now.Add(-time.Minute)}, "- base commit: none\n- Owned files (glob): owned.txt\n")
 	out, st, _ := collectWorker(r.ID, "p")
-	if st != "failed" || strings.Contains(out, "attributed to other workers") {
+	if st != "failed" || strings.Contains(out, "owned by another worker or task active in the same checkout") {
 		t.Fatalf("st=%s out=%s", st, out)
 	}
 }
@@ -137,7 +137,7 @@ func TestScopeAttributionRequiresIntervalOverlap(t *testing.T) {
 			}
 			addScopeWorker(t, r.ID, w, "- base commit: none\n- Owned files (glob): owned.txt\n")
 			out, st, _ := collectWorker(r.ID, "p")
-			attributed := strings.Contains(out, "attributed to other workers")
+			attributed := strings.Contains(out, "owned by another worker or task active in the same checkout")
 			if attributed != tc.attribute || (tc.attribute && st != "done") || (!tc.attribute && st != "failed") {
 				t.Fatalf("st=%s attributed=%v out=%s", st, attributed, out)
 			}

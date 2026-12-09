@@ -599,21 +599,17 @@ func waitAgentRegistered(name, pane, cwd string, timeout time.Duration) error {
 
 // abortWorker closes a worker that failed to start and records why.
 func abortWorker(runID, name string, cause error) {
-	hadPane := false
-	if r, err := loadRun(runID); err == nil {
-		if w := r.worker(name); w != nil {
-			hadPane = w.Pane != ""
-		}
-	}
-	cerr := closeWorker(runID, name, actorAbort)
+	// The outcome comes from the close itself, under the Head lock, so a racing close by
+	// another process is reported as such.
+	outcome, cerr := closeWorkerOutcome(runID, name, "", actorAbort)
 	_ = withRun(runID, func(r *Run) error {
 		if w := r.worker(name); w != nil {
 			w.Status = "failed"
 			w.FailCause, w.FailDetail = FailStartFailed, truncateRunes(cause.Error(), failDetailMax)
-			if hadPane {
-				r.event("start failed %s: %v (pane cleaned: %v)", name, cause, cerr)
-			} else {
+			if outcome == closeNoPane && cerr == nil {
 				r.event("start failed %s: %v (pane already closed by another process)", name, cause)
+			} else {
+				r.event("start failed %s: %v (pane cleaned: %v)", name, cause, cerr)
 			}
 		}
 		return nil

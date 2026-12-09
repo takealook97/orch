@@ -267,7 +267,7 @@ func contractBaseError(body string, resolve func() error) error {
 		return nil
 	}
 	if err := resolve(); err != nil {
-		return fmt.Errorf("contract base commit %q does not resolve to a commit: %v; write a commit hash or \"none\" in Baseline", base, err)
+		return fmt.Errorf("contract base commit %q does not resolve to a commit: %v. In Baseline, set base commit to a commit hash from the worker's repository, or use \"none\" to omit an explicit commit baseline.", base, err)
 	}
 	return nil
 }

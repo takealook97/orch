@@ -177,6 +177,7 @@ func TestDiskGCWorktreeCleanupPreservesTaskUpdateDuringSweep(t *testing.T) {
 	runner.Note = "updated during sweep"
 	runner.Heartbeat = time.Now().UTC()
 	runner.DurationMS = 123
+	runner.Finished = time.Now().UTC() // saveTask stamps Finished only when it is zero
 	want := runner
 	want.Worktree, want.Merged = "", true
 	home, err := resolvedOrchHome()

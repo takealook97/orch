@@ -224,8 +224,18 @@ func appPane(id string) (string, string, string, error) {
 			}
 		}
 	}
-	return "", "", "", fmt.Errorf("terminal %s absent from herdr-app", id)
+	return "", "", "", fmt.Errorf("terminal %s %w", id, errAppAbsent)
 }
+
+// errAppAbsent marks a successful app inventory lookup that does not list the terminal.
+var errAppAbsent = errors.New("absent from herdr-app")
+
+// appInventoryMisses reports whether the app inventory lookup succeeded and does not list id.
+func appInventoryMisses(id string) bool {
+	_, _, _, err := appPane(id)
+	return err != nil && errors.Is(err, errAppAbsent)
+}
+
 func appPanes(space string) ([]PaneInfo, error) {
 	ls, err := appList()
 	if err != nil {
@@ -408,11 +418,16 @@ func appWaitReady(address, cwd string) error {
 		t, err := hcGet(address)
 		if errors.Is(err, errHCNotFound) {
 			missing++
-			if seen || missing >= missingPollsBeforeGone {
-				return fmt.Errorf("terminal %s disappeared during startup (closed or removed before the agent registered)", address)
+			// hc get and the app inventory appLaunch used are separate lookups: the terminal is
+			// gone only when both miss it. A failed inventory lookup proves nothing.
+			if (seen || missing >= missingPollsBeforeGone) && appInventoryMisses(address) {
+				return fmt.Errorf("terminal %s disappeared during startup before the agent registered; check the run's close events for this worker and the Herdr.app logs before retrying", address)
 			}
-		} else if err == nil {
-			seen, missing = true, 0
+		} else {
+			missing = 0
+			if err == nil {
+				seen = true
+			}
 		}
 		if err == nil && t.State == "finished" {
 			exit := -1

@@ -59,18 +59,10 @@ func completionChanges(cwd, root, base string, baseline map[string]string, owned
 		}
 	}
 	sort.Strings(changed)
-	excluded, bad := splitOrchWorktrees(root, repositoryScopeViolations(cwd, root, changed, owned))
-	if len(excluded) == 0 {
-		return changed, bad, nil
-	}
-	// Excluded orch worktrees never reach the commit step either.
-	kept := make([]string, 0, len(changed))
-	for _, f := range changed {
-		if !excluded[f] {
-			kept = append(kept, f)
-		}
-	}
-	return kept, bad, nil
+	// Live orch worktrees leave the changed list before ownership matching, so an owned glob
+	// such as ** can neither stage them as gitlinks nor count them.
+	_, changed = splitOrchWorktrees(root, changed)
+	return changed, repositoryScopeViolations(cwd, root, changed, owned), nil
 }
 
 // Commit only accepted fresh paths. Unrelated staged or preexisting changes stay intact.
