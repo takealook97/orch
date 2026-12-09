@@ -220,7 +220,7 @@ func recordMeasurement(m Measurement) error {
 				return nil
 			}
 			// Replay of a pane completion measured before reasons carried the cause.
-			if m.Period == "run" && m.Subject == "pane" && strings.Contains(m.ID, "-completion-") && strings.Contains(old.ID, "-completion-") {
+			if m.Period == "run" && m.Subject == "pane" && isPaneCompletion(m) && isPaneCompletion(old) {
 				a.Reason, b.Reason = "", ""
 				x, _ = json.Marshal(a)
 				y, _ = json.Marshal(b)
@@ -347,4 +347,10 @@ func measurementCommand(args []string, in io.Reader, out io.Writer) error {
 		}
 	}
 	return json.NewEncoder(out).Encode(map[string]any{"groups": groups, "n_total": len(rows), "events": events, "failure_reasons": failureReasons})
+}
+
+// isPaneCompletion tells a pane completion row by its ID prefix, so a worker
+// whose name contains "-completion-" does not make its other rows look like one.
+func isPaneCompletion(m Measurement) bool {
+	return m.Entity != "" && strings.HasPrefix(m.ID, m.Entity+"-completion-")
 }

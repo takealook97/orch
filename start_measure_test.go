@@ -272,3 +272,28 @@ func TestSilentReplayCoversPaneCompletionRowsOnly(t *testing.T) {
 		t.Errorf("rows=%+v", stored)
 	}
 }
+
+func TestPaneCompletionRowsAreToldByIDPrefix(t *testing.T) {
+	t.Setenv("ORCH_HOME", t.TempDir())
+	initial := "checkout-completion-review"
+	if !nameRE.MatchString(initial) {
+		t.Fatal("bad fixture worker name")
+	}
+	name := fallbackName(&Run{}, initial)
+	recovery := Measurement{Version: 1, ID: name + "-recovery", Session: "run", Period: "run", Subject: "pane", Entity: name, Phase: "rework", Source: "orch-fallback", Kind: "missing", Coverage: "unavailable", Event: "recovery_started", Reason: "capacity"}
+	if err := recordMeasurement(recovery); err != nil {
+		t.Fatal(err)
+	}
+	recovery.Reason = "quota"
+	if err := recordMeasurement(recovery); err == nil || !strings.Contains(err.Error(), "conflicting duplicate") {
+		t.Errorf("replay of %s returned %v, want conflict", recovery.ID, err)
+	}
+	completion := Measurement{Version: 1, ID: initial + "-completion-failed", Session: "run", Period: "run", Subject: "pane", Entity: initial, Phase: "execution", Source: "orch-completion-gate", Kind: "missing", Coverage: "unavailable", Event: "failure", Reason: "exit"}
+	if err := recordMeasurement(completion); err != nil {
+		t.Fatal(err)
+	}
+	completion.Reason = "quota"
+	if err := recordMeasurement(completion); err != nil {
+		t.Errorf("replay of pane completion row %s returned %v, want silent", completion.ID, err)
+	}
+}

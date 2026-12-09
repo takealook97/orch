@@ -1480,6 +1480,10 @@ func testCommandCached(runID, line, cwd string, maxLines, timeout int, asJSON, f
 		}
 		path = filepath.Join(t.Dir, "test.log")
 		t.TimeoutMS = timeout
+		if err := saveTask(t); err != nil {
+			fmt.Fprintln(stderr, "orch:", err)
+			return 1
+		}
 		stopBeat := heartbeat(t)
 		tr, e := executeTest(line, cwd, maxLines, timeout, path)
 		stopBeat()

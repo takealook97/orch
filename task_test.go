@@ -656,3 +656,43 @@ func TestPaneHintForLongPanelessTasks(t *testing.T) {
 		}
 	}
 }
+
+func TestTestTaskRecordHasLimitWhileRunning(t *testing.T) {
+	taskEnv(t)
+	dir := taskRepo(t)
+	r, err := newRun("test limit", "direct", "", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ORCH_RUN", r.ID)
+	done := make(chan int, 1)
+	go func() {
+		var out, stderr strings.Builder
+		done <- run([]string{"test", "--cwd", dir, "--timeout", "10s", "--fresh", "touch started; while test ! -f continue; do sleep 0.02; done"}, strings.NewReader(""), &out, &stderr)
+	}()
+	defer func() {
+		if err := os.WriteFile(filepath.Join(dir, "continue"), nil, 0600); err != nil {
+			t.Error(err)
+		}
+		if code := <-done; code != 0 {
+			t.Errorf("test exit=%d", code)
+		}
+	}()
+	deadline := time.Now().Add(4 * time.Second)
+	for {
+		if _, err := os.Stat(filepath.Join(dir, "started")); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("test shell did not start")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	task, err := readTask(r.ID, "task-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if task.Status != "running" || task.TimeoutMS != 10000 {
+		t.Errorf("want status=running timeout_ms=10000, got status=%s timeout_ms=%d", task.Status, task.TimeoutMS)
+	}
+}
