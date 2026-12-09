@@ -470,7 +470,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		wt := fs.String("worktree", "", "worktree path")
 		noWT := fs.Bool("no-worktree", false, "disable automatic writer isolation")
 		account := fs.String("account", "auto", "pane launch: auto|cr|same|hook (auto uses CR when available)")
-		ignoreQuota := fs.Bool("ignore-quota", false, "start even when the key's account is in quota cooldown")
+		ignoreQuota := fs.Bool("ignore-quota", false, "bypass quota cooldown for this spawn")
 		if _, err := parse(fs, rest); err != nil {
 			return 2
 		}

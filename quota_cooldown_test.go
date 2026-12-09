@@ -38,21 +38,21 @@ func TestQuotaCooldown(t *testing.T) {
 
 	t.Run("record and query", func(t *testing.T) {
 		quotaHome(t)
-		if err := recordQuota("agy", "same", "gemini-medium-m", "quota reached", "r/w", now); err != nil {
+		if err := recordQuota("agy", "same", "", "gemini-medium-m", "quota reached", "r/w", now); err != nil {
 			t.Fatal(err)
 		}
-		e, ok := quotaActive("agy", "same", now.Add(time.Hour))
+		e, ok := quotaActive("agy", "same", "", now.Add(time.Hour))
 		if !ok || e.Key != "gemini-medium-m" || !e.Until.Equal(now.Add(3*time.Hour)) {
 			t.Fatalf("active entry: %+v %v", e, ok)
 		}
-		if _, ok := quotaActive("agy", "same", now.Add(3*time.Hour)); ok {
+		if _, ok := quotaActive("agy", "same", "", now.Add(3*time.Hour)); ok {
 			t.Fatal("entry still active at until")
 		}
 		// The next write drops the expired entry.
-		if err := recordQuota("claude", "acct", "claude-medium-m", "", "r/x", now.Add(4*time.Hour)); err != nil {
+		if err := recordQuota("claude", "acct", "", "claude-medium-m", "", "r/x", now.Add(4*time.Hour)); err != nil {
 			t.Fatal(err)
 		}
-		if _, ok := loadQuotaState().Entries[quotaID("agy", "same")]; ok {
+		if _, ok := loadQuotaState().Entries[quotaID("agy", "same", "")]; ok {
 			t.Fatal("expired entry kept")
 		}
 	})
@@ -86,16 +86,16 @@ func TestQuotaCooldown(t *testing.T) {
 			t.Fatalf("90m cooldown: %v", got)
 		}
 		t.Setenv("ORCH_QUOTA_COOLDOWN", "0")
-		if err := recordQuota("agy", "same", "gemini-medium-m", "", "r/w", now); err != nil {
+		if err := recordQuota("agy", "same", "", "gemini-medium-m", "", "r/w", now); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := os.Stat(quotaPath()); !os.IsNotExist(err) {
 			t.Fatal("disabled cooldown wrote state")
 		}
 		t.Setenv("ORCH_QUOTA_COOLDOWN", "")
-		_ = recordQuota("agy", "same", "gemini-medium-m", "", "r/w", time.Now())
+		_ = recordQuota("agy", "same", "", "gemini-medium-m", "", "r/w", time.Now())
 		t.Setenv("ORCH_QUOTA_COOLDOWN", "0")
-		if _, ok := quotaActive("agy", "same", time.Now()); ok {
+		if _, ok := quotaActive("agy", "same", "", time.Now()); ok {
 			t.Fatal("disabled cooldown still checked")
 		}
 	})
@@ -113,7 +113,7 @@ func TestQuotaCooldown(t *testing.T) {
 		}
 		launches := quotaSpawnHerdr(t)
 		acc := sameAccount("agy").Label
-		if err := recordQuota("agy", acc, "gemini-medium-m", "", "old/w", time.Now()); err != nil {
+		if err := recordQuota("agy", acc, "", "gemini-medium-m", "", "old/w", time.Now()); err != nil {
 			t.Fatal(err)
 		}
 		next, ok := nextFallback(roleNeutral, "gemini-medium-m", roleNeutral, []string{familyAnthropic}, nil, nil)
@@ -142,20 +142,20 @@ func TestQuotaCooldown(t *testing.T) {
 	t.Run("bypass and exemptions", func(t *testing.T) {
 		quotaHome(t)
 		m, _ := modelByKey("gemini-medium-m")
-		_ = recordQuota("agy", "same", m.Key, "", "r/w", time.Now())
+		_ = recordQuota("agy", "same", "", m.Key, "", "r/w", time.Now())
 		base := spawnOpts{Name: "n", Role: roleNeutral, Purpose: roleNeutral}
-		if _, _, err := quotaGate(base, m, "same", nil, nil, time.Now()); err == nil {
+		if _, _, err := quotaGate(base, m, Account{Label: "same"}, nil, nil, time.Now()); err == nil {
 			t.Fatal("expected refusal")
 		}
 		for name, o := range map[string]spawnOpts{
 			"ignore":   {Name: "n", Role: roleNeutral, IgnoreQuota: true},
 			"fallback": {Name: "n", Role: roleNeutral, Fallback: "old"},
 		} {
-			if got, _, err := quotaGate(o, m, "same", nil, nil, time.Now()); err != nil || got.Key != m.Key {
+			if got, _, err := quotaGate(o, m, Account{Label: "same"}, nil, nil, time.Now()); err != nil || got.Key != m.Key {
 				t.Errorf("%s: %v %s", name, err, got.Key)
 			}
 		}
-		if _, _, err := quotaGate(base, m, "other", nil, nil, time.Now()); err != nil {
+		if _, _, err := quotaGate(base, m, Account{Label: "other"}, nil, nil, time.Now()); err != nil {
 			t.Errorf("other account refused: %v", err)
 		}
 	})
@@ -171,17 +171,17 @@ func TestQuotaCooldown(t *testing.T) {
 	t.Run("clear", func(t *testing.T) {
 		quotaHome(t)
 		seen := time.Now()
-		_ = recordQuota("agy", "same", "gemini-medium-m", "", "r/w", seen)
+		_ = recordQuota("agy", "same", "", "gemini-medium-m", "", "r/w", seen)
 		clearQuotaAfterDone(&Worker{Kind: "agy", Account: "same", Started: seen.Add(-time.Minute)}, "done")
-		if _, ok := quotaActive("agy", "same", time.Now()); !ok {
+		if _, ok := quotaActive("agy", "same", "", time.Now()); !ok {
 			t.Fatal("older worker cleared the entry")
 		}
 		clearQuotaAfterDone(&Worker{Kind: "agy", Account: "same", Started: seen.Add(time.Second)}, "partial")
-		if _, ok := quotaActive("agy", "same", time.Now()); !ok {
+		if _, ok := quotaActive("agy", "same", "", time.Now()); !ok {
 			t.Fatal("partial cleared the entry")
 		}
 		clearQuotaAfterDone(&Worker{Kind: "agy", Account: "same", Started: seen.Add(time.Second)}, "done")
-		if _, ok := quotaActive("agy", "same", time.Now()); ok {
+		if _, ok := quotaActive("agy", "same", "", time.Now()); ok {
 			t.Fatal("entry not cleared")
 		}
 	})
@@ -189,21 +189,21 @@ func TestQuotaCooldown(t *testing.T) {
 	t.Run("DAG", func(t *testing.T) {
 		quotaHome(t)
 		m, _ := modelByKey("gemini-medium-m")
-		_ = recordQuota("agy", "same", m.Key, "", "r/w", time.Now())
+		_ = recordQuota("agy", "same", "", m.Key, "", "r/w", time.Now())
 		authors := []string{familyAnthropic}
 		next, _ := nextFallback(roleNeutral, m.Key, roleNeutral, authors, nil, nil)
 		o := spawnOpts{Name: "node", Role: roleNeutral, Purpose: roleNeutral, QuotaReroute: true}
-		got, ev, err := quotaGate(o, m, "same", authors, nil, time.Now())
+		got, ev, err := quotaGate(o, m, Account{Label: "same"}, authors, nil, time.Now())
 		if err != nil || got.Key != next.Key || ev != "quota cooldown: node starts on "+next.Key+" instead of gemini-medium-m" {
 			t.Fatalf("reroute: %v %s %q", err, got.Key, ev)
 		}
 		o.resumeDAG = true
-		if got, _, err := quotaGate(o, m, "same", authors, nil, time.Now()); err != nil || got.Key != m.Key {
+		if got, _, err := quotaGate(o, m, Account{Label: "same"}, authors, nil, time.Now()); err != nil || got.Key != m.Key {
 			t.Fatalf("resumed node rerouted: %v %s", err, got.Key)
 		}
 		// No purpose chain: launch on the original key.
 		o = spawnOpts{Name: "node", Role: roleNeutral, QuotaReroute: true}
-		if got, ev, err := quotaGate(o, m, "same", authors, nil, time.Now()); err != nil || got.Key != m.Key || ev != "" {
+		if got, ev, err := quotaGate(o, m, Account{Label: "same"}, authors, nil, time.Now()); err != nil || got.Key != m.Key || ev != "" {
 			t.Fatalf("no eligible key: %v %s %q", err, got.Key, ev)
 		}
 	})

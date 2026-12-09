@@ -45,6 +45,8 @@ type Worker struct {
 	Purpose         string    `json:"purpose,omitempty"`
 	Reviews         []string  `json:"reviews,omitempty"`
 	Account         string    `json:"account"`
+	QuotaProfile    string    `json:"quota_profile,omitempty"` // profile directory of a "same"/"default" account
+	QuotaRecorded   bool      `json:"quota_recorded,omitempty"`
 	Cwd             string    `json:"cwd"`
 	Worktree        string    `json:"worktree,omitempty"`
 	Contract        string    `json:"contract,omitempty"`
