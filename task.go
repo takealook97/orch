@@ -278,9 +278,43 @@ func stampTaskFinished(t *Task) {
 	}
 }
 
-// markTaskDead fails a task found dead. It ended no later than its last heartbeat
-// plus one beat, not when the death was discovered; without a heartbeat the start is
-// the only evidence it ran, so it ends there.
+// defaultTaskLimit is the time limit a task gets when none is given: ask is shorter than
+// the kinds that write files or run commands.
+func defaultTaskLimit(kind string) time.Duration {
+	if kind == "ask" {
+		return 10 * time.Minute
+	}
+	return 30 * time.Minute
+}
+
+// taskLimit is how long a task may run: its own limit when set, else the default for its kind.
+func taskLimit(t *Task) time.Duration {
+	if t.TimeoutMS > 0 {
+		return time.Duration(t.TimeoutMS) * time.Millisecond
+	}
+	return defaultTaskLimit(t.Kind)
+}
+
+// deadTaskEnd is when a dead task without a heartbeat stopped being able to write. Nothing
+// shows when it died, so its window runs until the death was noticed, but no longer than
+// its time limit from the start. A zero Started gives a zero time.
+func deadTaskEnd(t *Task, now time.Time) time.Time {
+	if t.Started.IsZero() {
+		return time.Time{}
+	}
+	return minTime(now, t.Started.Add(taskLimit(t)))
+}
+
+func minTime(a, b time.Time) time.Time {
+	if b.Before(a) {
+		return b
+	}
+	return a
+}
+
+// markTaskDead fails a task found dead. With a heartbeat it ended no later than that
+// heartbeat plus one beat, not when the death was discovered. Without one the start is the
+// only evidence it ran, so its write window is bounded by deadTaskEnd.
 func markTaskDead(t *Task, why string) {
 	t.Status, t.Note = "failed", why
 	if !t.Finished.IsZero() {
@@ -288,8 +322,8 @@ func markTaskDead(t *Task, why string) {
 	}
 	if !t.Heartbeat.IsZero() {
 		t.Finished = t.Heartbeat.Add(timings.TaskHeartbeat)
-	} else if !t.Started.IsZero() {
-		t.Finished = t.Started
+	} else if end := deadTaskEnd(t, time.Now()); !end.IsZero() {
+		t.Finished = end
 	}
 }
 
@@ -1215,11 +1249,7 @@ func taskCommand(kind string, args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *timeout <= 0 {
-		if kind == "ask" {
-			*timeout = 600000
-		} else {
-			*timeout = 1800000
-		}
+		*timeout = int(defaultTaskLimit(kind) / time.Millisecond)
 	}
 	if *cwd == "" {
 		*cwd, err = os.Getwd()

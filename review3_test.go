@@ -68,7 +68,8 @@ func TestScopeDeadTaskWithoutHeartbeatNotAttributed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Status != "failed" || !got.Finished.Equal(got.Started) {
+	// A dead task without a heartbeat ends at its start plus its time limit, not at its start.
+	if got.Status != "failed" || !got.Finished.Equal(got.Started.Add(defaultTaskLimit("do"))) {
 		t.Fatalf("status=%s started=%v finished=%v", got.Status, got.Started, got.Finished)
 	}
 	os.WriteFile(filepath.Join(cwd, "foreign.txt"), []byte("x"), 0600)
@@ -77,6 +78,41 @@ func TestScopeDeadTaskWithoutHeartbeatNotAttributed(t *testing.T) {
 	loaded, _ := loadRun(r.ID)
 	if st != "failed" || loaded.worker("p").FailCause != FailScopeViolation {
 		t.Fatalf("st=%s cause=%s out=%s", st, loaded.worker("p").FailCause, out)
+	}
+}
+
+// A dead task without a heartbeat may have written until its time limit; a file it wrote
+// while an overlapping producer ran is credited to the task, not to the producer.
+func TestScopeDeadTaskWithoutHeartbeatAttributedWithinLimit(t *testing.T) {
+	scopeEnv(t)
+	cwd := t.TempDir()
+	scopeRepo(t, cwd)
+	r := scopeRun(t)
+	now := time.Now()
+	task := &Task{ID: "task-1", Run: r.ID, Kind: "do", Status: "running", Cwd: cwd, Own: []string{"foreign.txt"},
+		Pid: deadPid(t), Started: now.Add(-3 * time.Minute), Dir: taskPath(r.ID, "task-1")}
+	if err := os.MkdirAll(task.Dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTask(task); err != nil {
+		t.Fatal(err)
+	}
+	if err := withRun(r.ID, func(x *Run) error { x.Tasks = append(x.Tasks, task); return nil }); err != nil {
+		t.Fatal(err)
+	}
+	worker := &Worker{Name: "p", Role: "produce", Cwd: cwd, Status: "closed", Prompted: now.Add(-2 * time.Minute)}
+	addScopeWorker(t, r.ID, worker, "- base commit: none\n- Owned files (glob): owned.txt\n")
+	// The task's write lands after the producer started and before wait notices the death.
+	if err := os.WriteFile(filepath.Join(cwd, "foreign.txt"), []byte("task output"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := waitWorkers(r.ID, []string{task.ID}, time.Second, false); err != nil {
+		t.Fatal(err)
+	}
+	attributed, rest := attributeScopeViolations(r.ID, worker, cwd, []string{"foreign.txt"}, time.Now())
+	out, status, err := collectWorker(r.ID, worker.Name)
+	if err != nil || status != "done" || attributed["foreign.txt"] != r.ID+"/"+task.ID {
+		t.Fatalf("collect=%s err=%v attributed=%v rest=%v output=%s", status, err, attributed, rest, out)
 	}
 }
 

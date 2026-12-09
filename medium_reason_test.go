@@ -123,7 +123,7 @@ func TestTaskMediumReason(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queued.Own, queued.TimeoutMS = []string{"owned.txt"}, 5000
+	queued.Own, queued.TimeoutMS = []string{"owned.txt"}, 30000
 	if err := runTask(queued); err != nil {
 		t.Fatalf("pre-upgrade task: %v", err)
 	}

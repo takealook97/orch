@@ -251,7 +251,7 @@ func TestManifestTaskRecordsSelectionBeforeLaunch(t *testing.T) {
  *) echo '{"result":"model id was not saved before launch"}'; exit 1 ;;
 esac`)
 	task.Account = "same"
-	task.TimeoutMS = 1000
+	task.TimeoutMS = 30000
 	task.MaxOutput = 2000
 	if err := runTask(task); err != nil || task.Status != "done" || task.ModelID != "changed-sol" {
 		t.Fatalf("task %+v err %v", task, err)

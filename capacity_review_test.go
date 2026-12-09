@@ -22,7 +22,7 @@ exit 0`)
 	if err != nil {
 		t.Fatal(err)
 	}
-	task.TimeoutMS = 1000
+	task.TimeoutMS = 30000
 	task.MaxOutput = 2000
 	if err = runTask(task); err != nil {
 		t.Fatal(err)

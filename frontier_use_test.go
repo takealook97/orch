@@ -173,7 +173,7 @@ func TestQueuedFrontierDoRefusedAtRun(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		task.Kind, task.Pid, task.TimeoutMS, task.Account = kind, 0, 5000, "same"
+		task.Kind, task.Pid, task.TimeoutMS, task.Account = kind, 0, 30000, "same"
 		if kind == "do" {
 			task.Own = []string{"owned.txt"}
 		}

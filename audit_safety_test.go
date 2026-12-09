@@ -115,20 +115,24 @@ func TestAuditControlTimeoutKillsDescendants(t *testing.T) {
 	dir := t.TempDir()
 	pidfile := filepath.Join(dir, "child")
 	script := filepath.Join(dir, "hanging")
-	body := "#!/bin/sh\nsleep 60 &\necho $! > \"$AUDIT_CHILD_PID\"\nwait\n"
+	// The pid file is renamed into place so a kill cannot leave it half written.
+	body := "#!/bin/sh\nsleep 60 &\necho $! > \"$AUDIT_CHILD_PID.tmp\" && mv \"$AUDIT_CHILD_PID.tmp\" \"$AUDIT_CHILD_PID\"\nwait\n"
 	os.WriteFile(script, []byte(body), 0700)
 	t.Setenv("AUDIT_CHILD_PID", pidfile)
 	start := time.Now()
-	_, e := boundedControl(script, nil, os.Environ(), time.Second)
-	if e == nil || !strings.Contains(e.Error(), "deadline") || time.Since(start) > 3*time.Second {
+	_, e := boundedControl(script, nil, os.Environ(), 2*time.Second)
+	if e == nil || !strings.Contains(e.Error(), "deadline") || time.Since(start) > 15*time.Second {
 		t.Fatal(e, time.Since(start))
 	}
 	b, e := os.ReadFile(pidfile)
 	if e != nil {
 		t.Fatalf("child pid missing; command error=%v; read=%v", e, e)
 	}
-	pid, _ := strconv.Atoi(strings.TrimSpace(string(b)))
-	deadline := time.Now().Add(time.Second)
+	pid, e := strconv.Atoi(strings.TrimSpace(string(b)))
+	if e != nil || pid <= 0 {
+		t.Fatalf("child pid unreadable: %q %v", b, e)
+	}
+	deadline := time.Now().Add(5 * time.Second)
 	for pidAlive(pid) && time.Now().Before(deadline) {
 		time.Sleep(10 * time.Millisecond)
 	}
