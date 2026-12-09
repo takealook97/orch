@@ -84,6 +84,8 @@ type Task struct {
 	Pid       int       `json:"pid,omitempty"`
 	Pgid      int       `json:"pgid,omitempty"`
 	Heartbeat time.Time `json:"heartbeat,omitempty"`
+	Started   time.Time `json:"started,omitempty"`
+	Finished  time.Time `json:"finished,omitempty"`
 	Note      string    `json:"note,omitempty"`
 }
 
@@ -249,7 +251,7 @@ func newTaskWithReason(id, kind, key, text, cwd, reason string) (*Task, error) {
 			}
 		}
 		name := fmt.Sprintf("task-%d", max+1)
-		t = &Task{ID: name, Run: id, Kind: kind, Key: key, ModelID: resolvedID, ModelRaw: modelRaw, Reason: reason, Status: "running", Dir: taskPath(id, name), Cwd: cwd, Pid: os.Getpid(), Heartbeat: time.Now()}
+		t = &Task{ID: name, Run: id, Kind: kind, Key: key, ModelID: resolvedID, ModelRaw: modelRaw, Reason: reason, Status: "running", Dir: taskPath(id, name), Cwd: cwd, Pid: os.Getpid(), Heartbeat: time.Now(), Started: time.Now()}
 		if err := os.MkdirAll(t.Dir, 0700); err != nil {
 			return err
 		}
@@ -649,6 +651,7 @@ func runTaskWithProviderStop(t *Task, stop *providerStop) (retErr error) {
 	defer func() {
 		stopBeat()
 		t.DurationMS = time.Since(start).Milliseconds()
+		t.Finished = time.Now()
 		if err := saveTask(t); err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("persist final task: %w", err))
 			return
@@ -1410,6 +1413,7 @@ func testCommandCached(runID, line, cwd string, maxLines, timeout int, asJSON, f
 		t.Test = tr
 		t.ExitCode = tr.ExitCode
 		t.DurationMS = tr.DurationMS
+		t.Finished = time.Now()
 		t.Status = testStatus(tr, e)
 		if tr.Interrupted {
 			t.Note = "interrupted"

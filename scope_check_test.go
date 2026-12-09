@@ -155,7 +155,7 @@ func TestScopeAttributesConcurrentWorkers(t *testing.T) {
 				addScopeWorker(t, r.ID, &Worker{Name: "p", Role: "produce", Cwd: cwd, Status: "closed", Started: now.Add(-3 * time.Minute), Closed: now.Add(-2 * time.Minute)}, "- base commit: none\n- Owned files (glob): src/**\n")
 			case "task":
 				withRun(r.ID, func(r *Run) error {
-					r.Tasks = append(r.Tasks, &Task{ID: "task-1", Run: r.ID, Status: "running", Cwd: cwd, Own: []string{"src/**"}})
+					r.Tasks = append(r.Tasks, &Task{ID: "task-1", Run: r.ID, Status: "running", Cwd: cwd, Own: []string{"src/**"}, Started: now.Add(-2 * time.Minute)})
 					return nil
 				})
 			}

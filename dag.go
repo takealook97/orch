@@ -46,6 +46,15 @@ type Dag struct {
 // inline reports whether orch runs the node itself instead of spawning a pane.
 func (n DagNode) inline() bool { return n.Run != "" || n.Pane != nil && !*n.Pane }
 
+// baseDir is where the node's contract base must resolve: the node directory, or the
+// directory a not-yet-created worktree is made from.
+func (n DagNode) baseDir() string {
+	if d := n.dir(); isGitDir(d) || n.Worktree == "" || n.Worktree == "none" {
+		return d
+	}
+	return DagNode{Cwd: n.Cwd}.dir()
+}
+
 // dir is where the node runs: the worktree, else cwd, else the Head's directory.
 func (n DagNode) dir() string {
 	d := n.Cwd
@@ -190,8 +199,9 @@ func validateDagWithSavedNodes(r *Run, d Dag, saved map[string]*dagNodeState) []
 			bad("%s: contract missing %s", n.Name, n.Contract)
 		} else if err := validateContract(string(body)); err != nil {
 			bad("%s: %v", n.Name, err)
-		} else if n.Cwd != "" {
-			if err := validateContractBase(n.Cwd, string(body)); err != nil {
+		} else if saved[n.Name] == nil {
+			// A node that already started never launches again, so its base is not rechecked.
+			if err := validateContractBase(n.baseDir(), string(body)); err != nil {
 				bad("%s: %v", n.Name, err)
 			}
 		}

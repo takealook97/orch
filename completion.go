@@ -59,7 +59,18 @@ func completionChanges(cwd, root, base string, baseline map[string]string, owned
 		}
 	}
 	sort.Strings(changed)
-	return changed, dropOrchWorktrees(root, repositoryScopeViolations(cwd, root, changed, owned)), nil
+	excluded, bad := splitOrchWorktrees(root, repositoryScopeViolations(cwd, root, changed, owned))
+	if len(excluded) == 0 {
+		return changed, bad, nil
+	}
+	// Excluded orch worktrees never reach the commit step either.
+	kept := make([]string, 0, len(changed))
+	for _, f := range changed {
+		if !excluded[f] {
+			kept = append(kept, f)
+		}
+	}
+	return kept, bad, nil
 }
 
 // Commit only accepted fresh paths. Unrelated staged or preexisting changes stay intact.
