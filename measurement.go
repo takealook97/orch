@@ -77,7 +77,7 @@ func (m Measurement) validate() error {
 	if m.Event != "" && !contains1([]string{"new_defect", "false_positive", "accepted_fix", "failure", "recovery_started", "recovered", "recovery_failed"}, m.Event) {
 		return fmt.Errorf("invalid evidence event")
 	}
-	if m.Reason != "" && !contains1([]string{"unknown", "timeout", "interrupted", "exit", "scope", "persistence", "capacity", "policy", "quota", "validation", "human_confirmed"}, m.Reason) {
+	if m.Reason != "" && !contains1([]string{"unknown", "timeout", "interrupted", "exit", "scope", "persistence", "capacity", "policy", "quota", "validation", "human_confirmed", "blocked", "test-exit", "test-timeout", FailScopeViolation, FailScopeUnchecked, FailCommitFailed, FailStartFailed}, m.Reason) {
 		return fmt.Errorf("invalid reason code")
 	}
 	if m.Related != "" && !evidenceID.MatchString(m.Related) {
@@ -121,9 +121,24 @@ func recordTaskMeasurement(t *Task) error {
 		}
 		if len(t.ScopeViolations) > 0 {
 			m.Reason = "scope"
+		} else if t.Kind == "test" && m.Reason == "exit" {
+			m.Reason = "test-exit"
+		} else if t.Kind == "test" && m.Reason == "timeout" {
+			m.Reason = "test-timeout"
 		}
 	}
 	return recordMeasurement(m)
+}
+
+// paneFailureReason is the recorded cause when orch set one, else blocked or validation.
+func paneFailureReason(w *Worker, status string) string {
+	switch {
+	case w.FailCause != "":
+		return w.FailCause
+	case status == "blocked":
+		return "blocked"
+	}
+	return "validation"
 }
 
 func recordPaneCompletion(runID string, w *Worker, status string) error {
@@ -135,7 +150,7 @@ func recordPaneCompletion(runID string, w *Worker, status string) error {
 	m.Model = cmp.Or(w.ModelRaw, w.ModelID, w.Key)
 	if status == "failed" || status == "blocked" {
 		m.Event = "failure"
-		m.Reason = "validation"
+		m.Reason = paneFailureReason(w, status)
 	}
 	if w.FallbackOf != "" {
 		// A fallback may predate explicit measurement. Never invent its start record.
@@ -270,9 +285,13 @@ func measurementCommand(args []string, in io.Reader, out io.Writer) error {
 	}
 	groups := map[string]*group{}
 	events := map[string]int{}
+	failureReasons := map[string]int{}
 	for _, m := range rows {
 		if m.Event != "" {
 			events[m.Event]++
+		}
+		if m.Event == "failure" {
+			failureReasons[cmp.Or(m.Reason, "unknown")]++
 		}
 		k := strings.Join([]string{m.Session, m.Period, m.Subject, m.Entity, m.Phase, m.Source, m.Model, m.Kind, m.Coverage}, "|")
 		g := groups[k]
@@ -303,5 +322,5 @@ func measurementCommand(args []string, in io.Reader, out io.Writer) error {
 			g.MissingOutput++
 		}
 	}
-	return json.NewEncoder(out).Encode(map[string]any{"groups": groups, "n_total": len(rows), "events": events})
+	return json.NewEncoder(out).Encode(map[string]any{"groups": groups, "n_total": len(rows), "events": events, "failure_reasons": failureReasons})
 }

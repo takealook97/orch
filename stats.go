@@ -207,11 +207,11 @@ func collectStats(cutoff time.Time) (statsReport, error) {
 			}
 			r := row("pane", w.Key, purpose, w.Status)
 			scope := 0
-			if w.FailCause != "" {
+			if cause := statsFailCause(w); cause != "" {
 				if r.FailCauses == nil {
 					r.FailCauses = map[string]int{}
 				}
-				r.FailCauses[w.FailCause]++
+				r.FailCauses[cause]++
 				if w.FailCause == FailScopeViolation {
 					scope = 1
 				}
@@ -327,4 +327,18 @@ func collectStats(cutoff time.Time) (statsReport, error) {
 		return a.Key < b.Key
 	})
 	return report, nil
+}
+
+// FailDowngradedUnrecorded is a read-time class for failed workers whose result says done
+// but whose record predates stored fail causes. Stats never writes it back.
+const FailDowngradedUnrecorded = "downgraded-unrecorded"
+
+func statsFailCause(w *Worker) string {
+	if w.FailCause != "" || w.Status != "failed" || w.Result == "" {
+		return w.FailCause
+	}
+	if resultStatus(w.Result) == "done" {
+		return FailDowngradedUnrecorded
+	}
+	return ""
 }

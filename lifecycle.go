@@ -754,7 +754,9 @@ func collectWorkerAs(runFlag, name, actor string) (string, string, error) {
 		return b.String(), st, &workerCloseError{fmt.Errorf("worker %s pane could not be closed: %w", name, closeErr)}
 	}
 	clearQuotaAfterDone(w, st)
-	if err := recordPaneCompletion(runID, w, st); err != nil {
+	recorded := *w
+	recorded.FailCause = cause
+	if err := recordPaneCompletion(runID, &recorded, st); err != nil {
 		fmt.Fprintf(&b, "warning: persist pane measurement: %v\n", err)
 	}
 	if st == "done" || st == "partial" {
