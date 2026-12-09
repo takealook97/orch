@@ -352,40 +352,44 @@ type launchChoice struct {
 type quotaAccounts struct {
 	mode    string
 	exclude []string
+	cwd     string
 	got     map[string]launchChoice
 	failed  map[string]bool
 }
 
-func newQuotaAccounts(o spawnOpts, kind string, acc Account, path string) *quotaAccounts {
+// newQuotaAccounts seeds the entry of the spawn's own kind with the account and
+// the profile identity the caller already computed for it.
+func newQuotaAccounts(o spawnOpts, kind string, acc Account, path, profile, cwd string) *quotaAccounts {
 	return &quotaAccounts{
-		mode: o.Account, exclude: o.Exclude,
-		got:    map[string]launchChoice{kind: {Account: acc, Path: path}},
+		mode: o.Account, exclude: o.Exclude, cwd: cwd,
+		got:    map[string]launchChoice{kind: {Account: acc, Path: path, Profile: profile}},
 		failed: map[string]bool{},
 	}
 }
 
-func (q *quotaAccounts) resolve(kind string) (Account, string, bool) {
+// resolve returns the kind's account, wrapper path and profile identity. The
+// identity is computed once per kind, when the entry is made, and reused after.
+func (q *quotaAccounts) resolve(kind string) (launchChoice, bool) {
 	if c, ok := q.got[kind]; ok {
-		return c.Account, c.Path, true
+		return c, true
 	}
 	if q.failed[kind] {
-		return Account{}, "", false
+		return launchChoice{}, false
 	}
 	acc, path, err := paneAccount(q.mode, kind, q.exclude)
 	if err != nil {
 		q.failed[kind] = true
-		return Account{}, "", false
+		return launchChoice{}, false
 	}
-	q.got[kind] = launchChoice{Account: acc, Path: path}
-	return acc, path, true
+	c := launchChoice{Account: acc, Path: path, Profile: accountProfile(kind, acc, q.cwd)}
+	q.got[kind] = c
+	return c, true
 }
 
 // quotaCooling reports whether an account is in cooldown for a kind, as seen from
 // the launch directory. A label that names no single login is never cooling.
-func quotaCooling(kind string, acc Account, cwd string, now time.Time) (quotaEntry, string, bool) {
-	profile := accountProfile(kind, acc, cwd)
-	e, ok := quotaActive(kind, acc.Label, profile, now)
-	return e, profile, ok
+func quotaCooling(kind string, acc Account, profile string, now time.Time) (quotaEntry, bool) {
+	return quotaActive(kind, acc.Label, profile, now)
 }
 
 // quotaFallback walks the purpose chain for the first candidate that spawn's own
@@ -409,15 +413,15 @@ func quotaFallback(o spawnOpts, m Model, accounts *quotaAccounts, check bool, cw
 		if !check {
 			return launchChoice{Model: next}, true
 		}
-		acc, path, ok := accounts.resolve(next.Kind)
+		c, ok := accounts.resolve(next.Kind)
 		if !ok {
 			continue
 		}
-		_, profile, cooling := quotaCooling(next.Kind, acc, cwd, now)
-		if cooling {
+		if _, cooling := quotaCooling(next.Kind, c.Account, c.Profile, now); cooling {
 			continue
 		}
-		return launchChoice{Model: next, Account: acc, Path: path, Profile: profile}, true
+		c.Model = next
+		return c, true
 	}
 }
 
@@ -425,7 +429,8 @@ func quotaFallback(o spawnOpts, m Model, accounts *quotaAccounts, check bool, cw
 // the worker launches in. It returns the key, account and wrapper path to start
 // with and, when a DAG node is rerouted, the run event to record.
 func quotaGate(o spawnOpts, m Model, acc Account, path, cwd string, authors, critics []string, now time.Time) (launchChoice, string, error) {
-	e, profile, ok := quotaCooling(m.Kind, acc, cwd, now)
+	profile := accountProfile(m.Kind, acc, cwd)
+	e, ok := quotaCooling(m.Kind, acc, profile, now)
 	keep := launchChoice{Model: m, Account: acc, Path: path, Profile: profile}
 	if o.IgnoreQuota || o.Fallback != "" {
 		return keep, "", nil
@@ -436,7 +441,7 @@ func quotaGate(o spawnOpts, m Model, acc Account, path, cwd string, authors, cri
 	if o.QuotaReroute && o.resumeDAG {
 		return keep, "", nil
 	}
-	accounts := newQuotaAccounts(o, m.Kind, acc, path)
+	accounts := newQuotaAccounts(o, m.Kind, acc, path, profile, cwd)
 	// A manual refusal under hook-selected accounts names the next key without
 	// resolving its account, so no account hook runs for a key that may never start.
 	check := o.QuotaReroute || (o.Account != "hook" && o.Account != "best")

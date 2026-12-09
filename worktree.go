@@ -297,46 +297,88 @@ type worktreeState struct {
 }
 
 // discardWorktree removes the worktree and branch this call's own add created,
-// without force. It does nothing unless the add succeeded.
+// without force. It does nothing unless the add succeeded. An error names what
+// of this call's own remains.
 func discardWorktree(state worktreeState) error {
 	if state.DiscardDir == "" {
 		return nil
 	}
-	return removeWorktreeAndBranch(state.DiscardBase, state.DiscardDir, state.DiscardBranch, true, true)
+	// A successful add -b means the branch did not exist before it.
+	return discardOwn(state.DiscardBase, state.DiscardDir, state.DiscardBranch, false)
 }
 
-// removeWorktreeAndBranch removes a worktree and then its branch, each only when
-// asked, never forced. Both steps run; the errors are joined.
-func removeWorktreeAndBranch(base, dir, branch string, rmDir, rmBranch bool) error {
-	var errs []error
-	if rmDir {
-		if _, err := gitOutput(base, "worktree", "remove", dir); err != nil {
-			errs = append(errs, err)
-			// A branch checked out in a worktree that stays cannot be deleted.
-			rmBranch = false
-		}
-	}
-	if rmBranch {
-		if _, err := gitOutput(base, "branch", "-d", branch); err != nil {
-			errs = append(errs, err)
-		}
-	}
-	return errors.Join(errs...)
-}
-
-// dirIsWorktree reports whether dir is a registered worktree of the repository at base.
-func dirIsWorktree(base, dir string) bool {
-	out, err := gitOutput(base, "worktree", "list", "--porcelain")
-	if err != nil {
+// ownCheckout proves dir is the checkout this call's add created: the branch did
+// not exist before the add, and HEAD at dir names exactly that branch now.
+func ownCheckout(dir, branch string, branchBefore bool) bool {
+	if branchBefore {
 		return false
 	}
-	want := canonicalRoot(dir)
-	for _, line := range strings.Split(out, "\n") {
-		if path, ok := strings.CutPrefix(line, "worktree "); ok && (path == dir || canonicalRoot(path) == want) {
-			return true
+	head, err := gitOutput(dir, "symbolic-ref", "--short", "HEAD")
+	return err == nil && head == branch
+}
+
+// discardOwn removes what this call's add created, never forced. The checkout is
+// removed only when ownCheckout proves it is this call's own; otherwise the
+// directory is not touched. The branch is deleted only when it did not exist
+// before the add and exists now. The error names what of this call's own remains.
+func discardOwn(base, dir, branch string, branchBefore bool) error {
+	var errs []error
+	dirLeft := false
+	if ownCheckout(dir, branch, branchBefore) {
+		if _, err := gitOutput(base, "worktree", "remove", dir); err != nil {
+			errs = append(errs, err)
+			dirLeft = true
 		}
 	}
-	return false
+	branchLeft := false
+	if !branchBefore && branchExists(base, branch) {
+		if dirLeft {
+			// A branch checked out in a worktree that stays cannot be deleted.
+			branchLeft = true
+		} else if _, err := gitOutput(base, "branch", "-d", branch); err != nil {
+			errs = append(errs, err)
+			branchLeft = true
+		}
+	}
+	if len(errs) == 0 {
+		return nil
+	}
+	note := ""
+	switch {
+	case dirLeft && branchLeft:
+		note = fmt.Sprintf("worktree left at %s (branch %s)", dir, branch)
+	case dirLeft:
+		note = fmt.Sprintf("worktree left at %s", dir)
+	default:
+		note = fmt.Sprintf("branch %s left", branch)
+	}
+	return fmt.Errorf("%s: %w", note, errors.Join(errs...))
+}
+
+// resolveTarget makes path absolute and resolves symlinks in its deepest existing
+// ancestor, so git and a later discard name the same directory however a parent
+// link is retargeted in between.
+func resolveTarget(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	rest, cur := "", abs
+	for {
+		real, err := filepath.EvalSymlinks(cur)
+		if err == nil {
+			return filepath.Join(real, rest), nil
+		}
+		if !os.IsNotExist(err) {
+			return "", err
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return abs, nil
+		}
+		rest = filepath.Join(filepath.Base(cur), rest)
+		cur = parent
+	}
 }
 
 func branchExists(base, branch string) bool {
@@ -348,7 +390,7 @@ func branchExists(base, branch string) bool {
 // names what was left behind when the removal fails.
 func discardOnError(state worktreeState, err error) error {
 	if derr := discardWorktree(state); derr != nil {
-		return fmt.Errorf("%w; worktree left at %s (branch %s): %v", err, state.DiscardDir, state.DiscardBranch, derr)
+		return fmt.Errorf("%w; %v", err, derr)
 	}
 	return err
 }
@@ -454,19 +496,20 @@ func prepareWorktree(runID, name, cwd, explicit string, disabled bool, out io.Wr
 	if !worktreeRootAllowed(root) {
 		return state, fmt.Errorf("refusing to add a worktree to %s", root)
 	}
-	dirBefore, branchBefore := dirIsWorktree(root, state.Dir), branchExists(root, state.Branch)
-	_, err := gitOutput(root, "worktree", "add", "-b", state.Branch, state.Dir, "HEAD")
+	target, err := resolveTarget(state.Dir)
 	if err != nil {
+		return state, err
+	}
+	branchBefore := branchExists(root, state.Branch)
+	if _, err := gitOutput(root, "worktree", "add", "-b", state.Branch, target, "HEAD"); err != nil {
 		// The add can fail after it registered a worktree or created the branch (a
-		// post-checkout hook). Remove only what did not exist before this call.
-		derr := removeWorktreeAndBranch(root, state.Dir, state.Branch,
-			!dirBefore && dirIsWorktree(root, state.Dir), !branchBefore && branchExists(root, state.Branch))
-		if derr != nil {
-			err = fmt.Errorf("%w; worktree left at %s (branch %s): %v", err, state.Dir, state.Branch, derr)
+		// post-checkout hook). Remove only what this call's add provably created.
+		if derr := discardOwn(root, target, state.Branch, branchBefore); derr != nil {
+			err = fmt.Errorf("%w; %v", err, derr)
 		}
 		return state, err
 	}
-	state.DiscardDir, state.DiscardBranch, state.DiscardBase = state.Dir, state.Branch, root
+	state.DiscardDir, state.DiscardBranch, state.DiscardBase = target, state.Branch, root
 	if err == nil && state.Auto {
 		realCwd, _ := filepath.Abs(cwd)
 		if real, e := filepath.EvalSymlinks(realCwd); e == nil {
