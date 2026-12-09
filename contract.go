@@ -250,9 +250,26 @@ func contractBase(body string) string {
 		return base
 	}
 	if f := strings.Fields(base); len(f) > 0 {
-		return f[0]
+		base = f[0]
 	}
-	return base
+	return strings.Trim(strings.TrimRight(base, ".,;"), "`\"'")
+}
+
+// validateContractBase rejects an explicit base commit that no repository for cwd contains,
+// so a worker is never prompted with a baseline collect cannot check.
+func validateContractBase(cwd, body string) error {
+	return contractBaseError(body, func() error { _, err := scopeRepository(cwd, body); return err })
+}
+
+func contractBaseError(body string, resolve func() error) error {
+	base := contractBase(body)
+	if !explicitBase(base) {
+		return nil
+	}
+	if err := resolve(); err != nil {
+		return fmt.Errorf("contract base commit %q does not resolve to a commit: %v; write a commit hash or \"none\" in Baseline", base, err)
+	}
+	return nil
 }
 
 func explicitBase(base string) bool {

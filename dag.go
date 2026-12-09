@@ -190,6 +190,10 @@ func validateDagWithSavedNodes(r *Run, d Dag, saved map[string]*dagNodeState) []
 			bad("%s: contract missing %s", n.Name, n.Contract)
 		} else if err := validateContract(string(body)); err != nil {
 			bad("%s: %v", n.Name, err)
+		} else if n.Cwd != "" {
+			if err := validateContractBase(n.Cwd, string(body)); err != nil {
+				bad("%s: %v", n.Name, err)
+			}
 		}
 		for _, need := range n.Needs {
 			if !seen[need] {

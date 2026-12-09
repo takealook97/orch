@@ -643,7 +643,7 @@ func collectWorker(runFlag, name string) (string, string, error) {
 		}
 	}
 	resultSt := st
-	var cause, detail string
+	var cause, detail, warning string
 	var fresh []string
 	if w.Contract != "" && w.Cwd != "" {
 		body, err := os.ReadFile(w.Contract)
@@ -663,6 +663,22 @@ func collectWorker(runFlag, name string) (string, string, error) {
 				var bad []string
 				fresh, bad, err = completionChanges(w.Cwd, root, paneCommitBase(w), baseline, workerOwnedGlobs(w, string(body)))
 				if len(bad) > 0 {
+					attributed, rest := attributeScopeViolations(runID, w, root, bad, time.Now())
+					if len(attributed) > 0 {
+						var parts []string
+						for _, f := range bad {
+							if o, ok := attributed[f]; ok {
+								parts = append(parts, fmt.Sprintf("%s (%s)", f, o))
+							}
+						}
+						fmt.Fprintf(&b, "changes attributed to other workers (not counted): %s\n", strings.Join(parts, ", "))
+					}
+					bad = rest
+				}
+				if len(bad) > 0 && w.Branch == "" && w.Role != "" && !producerRole(w.Role) {
+					warning = strings.Join(bad, ", ")
+					fmt.Fprintf(&b, "scope warning (not counted as failure; read-only role in shared checkout): %s\n", warning)
+				} else if len(bad) > 0 {
 					st = "failed"
 					cause, detail = FailScopeViolation, "change outside owned files "+strings.Join(bad, ", ")
 					fmt.Fprintf(&b, "scope violation; marked failed: change outside owned files %s\n", strings.Join(bad, ", "))
@@ -719,6 +735,11 @@ func collectWorker(runFlag, name string) (string, string, error) {
 			r.event("downgraded %s: %s -> failed (%s): %s", name, resultSt, cause, detail)
 		}
 		x.FailCause, x.FailDetail = cause, detail
+		warning = truncateRunes(warning, failDetailMax)
+		if warning != "" && x.ScopeWarning != warning {
+			r.event("scope warning %s: unattributed changes outside owned files: %s", name, warning)
+		}
+		x.ScopeWarning = warning
 		return nil
 	}); err != nil {
 		return b.String(), st, err

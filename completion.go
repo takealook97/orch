@@ -59,7 +59,7 @@ func completionChanges(cwd, root, base string, baseline map[string]string, owned
 		}
 	}
 	sort.Strings(changed)
-	return changed, repositoryScopeViolations(cwd, root, changed, owned), nil
+	return changed, dropOrchWorktrees(root, repositoryScopeViolations(cwd, root, changed, owned)), nil
 }
 
 // Commit only accepted fresh paths. Unrelated staged or preexisting changes stay intact.

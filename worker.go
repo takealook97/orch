@@ -764,6 +764,11 @@ func prompt(runFlag, name, contractFile string, wait bool, timeoutMS int) error 
 		if err := validateContract(string(body)); err != nil {
 			return err
 		}
+		if w.Cwd != "" {
+			if err := contractBaseError(string(body), func() error { _, err := workerScopeRepository(w, string(body)); return err }); err != nil {
+				return fmt.Errorf("%s: %w", source, err)
+			}
+		}
 		warnUnfilledPlan(w, string(body), os.Stderr)
 		abs, _ := filepath.Abs(source)
 		if abs != dest {
@@ -773,13 +778,20 @@ func prompt(runFlag, name, contractFile string, wait bool, timeoutMS int) error 
 		}
 		w.Contract = dest
 		hash = contractHash(body)
-		if w.Cwd != "" && w.BaselineRoot == "" {
-			if root, err := workerScopeRepository(w, string(body)); err == nil && isGitDir(root) {
-				if files, err := changedFiles(root, ""); err == nil {
-					w.StartHead, w.StartEmpty = promptHeadState(root)
-					w.Baseline = snapshot(root, files)
-					w.BaselineRoot = root
+		// Capture the baseline under the same condition collect uses to check scope.
+		if w.Cwd != "" && w.BaselineRoot == "" && (isGitDir(w.Cwd) || explicitBase(contractBase(string(body)))) {
+			root, err := workerScopeRepository(w, string(body))
+			if err != nil {
+				return fmt.Errorf("baseline capture failed: %w", err)
+			}
+			if isGitDir(root) {
+				files, err := changedFiles(root, "")
+				if err != nil {
+					return fmt.Errorf("baseline capture failed: %w", err)
 				}
+				w.StartHead, w.StartEmpty = promptHeadState(root)
+				w.Baseline = snapshot(root, files)
+				w.BaselineRoot = root
 			}
 		}
 		msg = promptMessage(r, w)

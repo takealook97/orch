@@ -176,6 +176,9 @@ Write the following format to %s. Fill all instructions with actual findings. Ad
 	if err = validateContract(body); err != nil {
 		return "", err
 	}
+	if err = validateContractBase(repo, body); err != nil {
+		return "", err
+	}
 	if err = os.MkdirAll(filepath.Dir(diffPath), 0700); err != nil {
 		return "", err
 	}

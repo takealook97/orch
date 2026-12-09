@@ -51,8 +51,9 @@ type Worker struct {
 	Result          string    `json:"result"`
 	Status          string    `json:"status"` // spawned, prompted, done, blocked, partial, failed, quota, capacity, content-blocked, lost, closed
 	FallbackOf      string    `json:"fallback_of,omitempty"`
-	FailCause       string    `json:"fail_cause,omitempty"`  // why orch set failed; one of the Fail* constants
-	FailDetail      string    `json:"fail_detail,omitempty"` // at most failDetailMax runes
+	FailCause       string    `json:"fail_cause,omitempty"`    // why orch set failed; one of the Fail* constants
+	FailDetail      string    `json:"fail_detail,omitempty"`   // at most failDetailMax runes
+	ScopeWarning    string    `json:"scope_warning,omitempty"` // unattributed out-of-scope paths of a read-only role
 	Tried           []string  `json:"tried,omitempty"`
 	// Baseline maps files already changed at prompt time to their content hash.
 	Baseline      map[string]string `json:"baseline,omitempty"`
