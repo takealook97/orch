@@ -16,7 +16,7 @@ func scopeRepo(t *testing.T, dir string) string {
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		t.Fatal(err)
 	}
-	git(t, dir, "init", "-q")
+	git(t, dir, "init", "-q", "-b", "main")
 	git(t, dir, "config", "user.name", "test")
 	git(t, dir, "config", "user.email", "test@example.com")
 	if err := os.WriteFile(filepath.Join(dir, "owned.txt"), []byte(dir), 0600); err != nil {
