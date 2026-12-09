@@ -141,6 +141,21 @@ func paneFailureReason(w *Worker, status string) string {
 	return "validation"
 }
 
+// recordStartFailure records a worker that never started. The ID carries the attempt (the
+// record's Started time as Unix nanoseconds, 0 when unset), so a reused name gets its own
+// event and a repeated abort of the same record adds none.
+func recordStartFailure(runID string, w *Worker) error {
+	var started int64
+	if !w.Started.IsZero() {
+		started = w.Started.UnixNano()
+	}
+	phase := "execution"
+	if strings.HasPrefix(w.Role, "verify-") {
+		phase = "review"
+	}
+	return recordMeasurement(Measurement{Version: 1, ID: fmt.Sprintf("%s-start-%d-failed", w.Name, started), Session: runID, Period: "run", Subject: "pane", Entity: w.Name, Phase: phase, Source: "orch-completion-gate", Kind: "missing", Coverage: "unavailable", Model: cmp.Or(w.ModelRaw, w.ModelID, w.Key), Event: "failure", Reason: FailStartFailed})
+}
+
 func recordPaneCompletion(runID string, w *Worker, status string) error {
 	phase := "execution"
 	if strings.HasPrefix(w.Role, "verify-") {
@@ -204,8 +219,8 @@ func recordMeasurement(m Measurement) error {
 			if string(x) == string(y) {
 				return nil
 			}
-			// Replay of a completion measured before reasons carried the cause.
-			if m.Period == "run" && m.Subject == "pane" {
+			// Replay of a pane completion measured before reasons carried the cause.
+			if m.Period == "run" && m.Subject == "pane" && strings.Contains(m.ID, "-completion-") && strings.Contains(old.ID, "-completion-") {
 				a.Reason, b.Reason = "", ""
 				x, _ = json.Marshal(a)
 				y, _ = json.Marshal(b)

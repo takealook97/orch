@@ -48,7 +48,8 @@ func TestInventoryProbeStopsAtDeadline(t *testing.T) {
 		}
 		t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		start := time.Now()
-		if inventoryMissesBy("tw", start.Add(limit)) {
+		deadline := start.Add(limit)
+		if inventoryMissesBy("tw", deadline) {
 			t.Fatal("a probe that never answered must not count as missing")
 		}
 		if took := time.Since(start); took > limit+probeReturnSlack {
@@ -57,12 +58,18 @@ func TestInventoryProbeStopsAtDeadline(t *testing.T) {
 		if listing := survivors(t, dir); listing != "" {
 			t.Fatalf("processes of the attempt outlived the probe:\n%s", listing)
 		}
-		if _, err := os.Stat(ready); err == nil {
+		if readyBefore(ready, deadline) {
 			return
 		}
-		t.Logf("deadline %s inconclusive: the child never started; probe error %v, output %q", limit, lastErr, lastOut)
+		t.Logf("deadline %s inconclusive: the child did not start before the deadline; probe error %v, output %q", limit, lastErr, lastOut)
 	}
 	t.Fatal("no attempt started its child before the deadline; the scenario proved nothing")
+}
+
+// readyBefore reports whether the ready file exists and was written before the deadline.
+func readyBefore(ready string, deadline time.Time) bool {
+	info, err := os.Stat(ready)
+	return err == nil && info.ModTime().Before(deadline)
 }
 
 // probeReturnSlack is how long after its deadline the probe may still take to return.

@@ -625,8 +625,8 @@ func abortWorker(runID, name string, cause error) {
 		fmt.Fprintln(os.Stderr, "orch: could not close failed worker pane:", cerr)
 	}
 	if recorded != nil {
-		// Same completion ID as a later collect, so a repeat adds no second event.
-		if err := recordPaneCompletion(runID, recorded, "failed"); err != nil {
+		// The event is per start attempt; collect records nothing for a worker without a result.
+		if err := recordStartFailure(runID, recorded); err != nil {
 			fmt.Fprintln(os.Stderr, "orch: warning: persist pane measurement:", err)
 		}
 	}

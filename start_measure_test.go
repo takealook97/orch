@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestCollectMeasurementReasons(t *testing.T) {
@@ -172,5 +173,102 @@ func TestPaneReplayDuplicateRules(t *testing.T) {
 	rows, _ := loadMeasurements()
 	if len(rows) != 1 || rows[0].Reason != "validation" {
 		t.Errorf("rows=%+v", rows)
+	}
+}
+
+func TestStartFailureEventPerAttempt(t *testing.T) {
+	setup := func(t *testing.T) *Run {
+		t.Helper()
+		t.Setenv("ORCH_HOME", t.TempDir())
+		t.Setenv("ORCH_RUN", "")
+		t.Setenv("HERDR_PANE_ID", "w1:p1")
+		r, err := createRun("x", "light", "", "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return r
+	}
+	add := func(t *testing.T, r *Run, name, model string, started time.Time) {
+		t.Helper()
+		if err := withRun(r.ID, func(cur *Run) error {
+			if err := retireName(cur, name); err != nil {
+				return err
+			}
+			cur.Workers = append(cur.Workers, &Worker{Name: name, Status: "spawned", ModelRaw: model, Started: started, Result: r.resultPath(name)})
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	startFailed := func(t *testing.T) []Measurement {
+		t.Helper()
+		rows, err := loadMeasurements()
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out []Measurement
+		for _, m := range rows {
+			if m.Event == "failure" && m.Reason == FailStartFailed {
+				out = append(out, m)
+			}
+		}
+		return out
+	}
+	t0 := time.Now()
+	for _, tc := range []struct{ name, first, second string }{{"same model", "m1", "m1"}, {"different model", "m1", "m2"}} {
+		t.Run("reused name, "+tc.name, func(t *testing.T) {
+			r := setup(t)
+			add(t, r, "original", tc.first, t0)
+			abortWorker(r.ID, "original", errors.New("start error"))
+			add(t, r, "original", tc.second, t0.Add(time.Second))
+			abortWorker(r.ID, "original", errors.New("another start error"))
+			if got := startFailed(t); len(got) != 2 || got[0].ID == got[1].ID {
+				t.Fatalf("want two distinct start-failed events, got %+v", got)
+			}
+		})
+	}
+	t.Run("two aborts of one record", func(t *testing.T) {
+		r := setup(t)
+		add(t, r, "a", "m1", t0)
+		abortWorker(r.ID, "a", errors.New("boom"))
+		abortWorker(r.ID, "a", errors.New("boom"))
+		if got := startFailed(t); len(got) != 1 {
+			t.Fatalf("want one event, got %+v", got)
+		}
+	})
+	t.Run("abort then two collects", func(t *testing.T) {
+		r := setup(t)
+		add(t, r, "a", "m1", t0)
+		abortWorker(r.ID, "a", errors.New("boom"))
+		for i := 0; i < 2; i++ {
+			if msg, st, err := collectWorker(r.ID, "a"); st != "" || err != nil {
+				t.Fatalf("collect %q %q %v", msg, st, err)
+			}
+		}
+		if got := startFailed(t); len(got) != 1 {
+			t.Fatalf("want one event, got %+v", got)
+		}
+	})
+}
+
+func TestSilentReplayCoversPaneCompletionRowsOnly(t *testing.T) {
+	t.Setenv("ORCH_HOME", t.TempDir())
+	rows := []Measurement{
+		{Version: 1, ID: "a-recovery", Session: "s", Period: "run", Subject: "pane", Entity: "a", Phase: "rework", Source: "orch-fallback", Kind: "missing", Coverage: "unavailable", Event: "recovery_started", Reason: "capacity"},
+		{Version: 1, ID: "imported-1", Session: "s", Period: "run", Subject: "pane", Entity: "a", Phase: "execution", Source: "import", Kind: "missing", Coverage: "unavailable", Event: "failure", Reason: "exit"},
+	}
+	for _, old := range rows {
+		if err := recordMeasurement(old); err != nil {
+			t.Fatal(err)
+		}
+		changed := old
+		changed.Reason = "quota"
+		if err := recordMeasurement(changed); err == nil || !strings.Contains(err.Error(), "conflicting duplicate") {
+			t.Errorf("%s: reason change err=%v, want conflict", old.ID, err)
+		}
+	}
+	stored, _ := loadMeasurements()
+	if len(stored) != 2 || stored[0].Reason != "capacity" || stored[1].Reason != "exit" {
+		t.Errorf("rows=%+v", stored)
 	}
 }
