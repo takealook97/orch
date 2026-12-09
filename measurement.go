@@ -153,15 +153,18 @@ func recordStartFailure(runID string, w *Worker) error {
 	if strings.HasPrefix(w.Role, "verify-") {
 		phase = "review"
 	}
-	return recordMeasurement(Measurement{Version: 1, ID: fmt.Sprintf("%s-start-%d-failed", w.Name, started), Session: runID, Period: "run", Subject: "pane", Entity: w.Name, Phase: phase, Source: "orch-completion-gate", Kind: "missing", Coverage: "unavailable", Model: cmp.Or(w.ModelRaw, w.ModelID, w.Key), Event: "failure", Reason: FailStartFailed})
+	return recordMeasurement(Measurement{Version: 1, ID: fmt.Sprintf("%s-start-%d-failed", w.Name, started), Session: runID, Period: "run", Subject: "pane", Entity: w.Name, Phase: phase, Source: completionGateSource, Kind: "missing", Coverage: "unavailable", Model: cmp.Or(w.ModelRaw, w.ModelID, w.Key), Event: "failure", Reason: FailStartFailed})
 }
+
+// completionGateSource marks rows the pane completion gate writes.
+const completionGateSource = "orch-completion-gate"
 
 func recordPaneCompletion(runID string, w *Worker, status string) error {
 	phase := "execution"
 	if strings.HasPrefix(w.Role, "verify-") {
 		phase = "review"
 	}
-	m := Measurement{Version: 1, ID: w.Name + "-completion-" + status, Session: runID, Period: "run", Subject: "pane", Entity: w.Name, Phase: phase, Source: "orch-completion-gate", Kind: "missing", Coverage: "unavailable"}
+	m := Measurement{Version: 1, ID: w.Name + "-completion-" + status, Session: runID, Period: "run", Subject: "pane", Entity: w.Name, Phase: phase, Source: completionGateSource, Kind: "missing", Coverage: "unavailable"}
 	m.Model = cmp.Or(w.ModelRaw, w.ModelID, w.Key)
 	if status == "failed" || status == "blocked" {
 		m.Event = "failure"
@@ -352,5 +355,5 @@ func measurementCommand(args []string, in io.Reader, out io.Writer) error {
 // isPaneCompletion tells a pane completion row by its ID prefix, so a worker
 // whose name contains "-completion-" does not make its other rows look like one.
 func isPaneCompletion(m Measurement) bool {
-	return m.Entity != "" && strings.HasPrefix(m.ID, m.Entity+"-completion-")
+	return m.Source == completionGateSource && m.Entity != "" && strings.HasPrefix(m.ID, m.Entity+"-completion-")
 }

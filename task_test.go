@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -694,5 +695,26 @@ func TestTestTaskRecordHasLimitWhileRunning(t *testing.T) {
 	}
 	if task.Status != "running" || task.TimeoutMS != 10000 {
 		t.Errorf("want status=running timeout_ms=10000, got status=%s timeout_ms=%d", task.Status, task.TimeoutMS)
+	}
+}
+
+func TestTestTaskRunsCommandWhenEarlyLimitSaveFails(t *testing.T) {
+	taskEnv(t)
+	dir := taskRepo(t)
+	r, err := newRun("early save", "direct", "", "", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("ORCH_RUN", r.ID)
+	orig := saveTestLimit
+	saveTestLimit = func(*Task) error { return errors.New("disk full") }
+	t.Cleanup(func() { saveTestLimit = orig })
+	var out, stderr strings.Builder
+	code := run([]string{"test", "--cwd", dir, "--timeout", "10s", "--fresh", "touch ran"}, strings.NewReader(""), &out, &stderr)
+	if _, err := os.Stat(filepath.Join(dir, "ran")); err != nil {
+		t.Errorf("command did not run: %v (exit=%d, stderr=%q)", err, code, stderr.String())
+	}
+	if want := "orch: warning: could not record the test limit: disk full"; !strings.Contains(stderr.String(), want) {
+		t.Errorf("stderr %q lacks %q", stderr.String(), want)
 	}
 }

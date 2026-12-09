@@ -296,4 +296,15 @@ func TestPaneCompletionRowsAreToldByIDPrefix(t *testing.T) {
 	if err := recordMeasurement(completion); err != nil {
 		t.Errorf("replay of pane completion row %s returned %v, want silent", completion.ID, err)
 	}
+	// A completion-looking ID alone does not make a row a pane completion.
+	var stdout strings.Builder
+	imported := `{"version":1,"id":"builder-completion-audit","session":"audit","period":"run","subject":"pane","entity":"builder","phase":"review","source":"manual","kind":"missing","coverage":"unavailable","event":"new_defect","reason":"scope"}`
+	if err := measurementCommand([]string{"import"}, strings.NewReader(imported), &stdout); err != nil {
+		t.Fatal(err)
+	}
+	imported = strings.Replace(imported, `"reason":"scope"`, `"reason":"validation"`, 1)
+	err := measurementCommand([]string{"import"}, strings.NewReader(imported), &stdout)
+	if err == nil || !strings.Contains(err.Error(), "conflicting duplicate") {
+		t.Errorf("replay of imported row with a completion-looking ID returned %v, want conflict", err)
+	}
 }

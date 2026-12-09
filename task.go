@@ -1459,6 +1459,9 @@ func testCommandForRun(runID, line, cwd string, maxLines, timeout int, asJSON bo
 	return testCommandCached(runID, line, cwd, maxLines, timeout, asJSON, false, stdout, stderr)
 }
 
+// saveTestLimit stores the task record before the test command starts. Tests replace it.
+var saveTestLimit = saveTask
+
 func testCommandCached(runID, line, cwd string, maxLines, timeout int, asJSON, fresh bool, stdout, stderr io.Writer) int {
 	cacheKey, entry := testCacheKey(line, cwd)
 	if !fresh {
@@ -1480,9 +1483,8 @@ func testCommandCached(runID, line, cwd string, maxLines, timeout int, asJSON, f
 		}
 		path = filepath.Join(t.Dir, "test.log")
 		t.TimeoutMS = timeout
-		if err := saveTask(t); err != nil {
-			fmt.Fprintln(stderr, "orch:", err)
-			return 1
+		if err := saveTestLimit(t); err != nil {
+			fmt.Fprintln(stderr, "orch: warning: could not record the test limit:", err)
 		}
 		stopBeat := heartbeat(t)
 		tr, e := executeTest(line, cwd, maxLines, timeout, path)
