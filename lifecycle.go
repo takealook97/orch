@@ -667,7 +667,7 @@ func collectWorkerAs(runFlag, name, actor string) (string, string, error) {
 					baseline = nil
 				}
 				var bad []string
-				fresh, bad, err = completionChanges(w.Cwd, root, paneCommitBase(w), baseline, workerOwnedGlobs(w, string(body)))
+				fresh, bad, err = completionChanges(w.Cwd, root, paneCommitBase(w), workerSpan(w, time.Now()).start, baseline, workerOwnedGlobs(w, string(body)))
 				if len(bad) > 0 {
 					attributed, rest := attributeScopeViolations(runID, w, root, bad, time.Now())
 					if len(attributed) > 0 {

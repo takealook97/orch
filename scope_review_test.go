@@ -25,7 +25,7 @@ func TestScopeExcludedWorktreeNotCommitted(t *testing.T) {
 		return nil
 	})
 	// orch do completion path: the changed list handed to the commit step excludes it.
-	changed, bad, err := completionChanges(a, a, "none", nil, []string{"owned.txt"})
+	changed, bad, err := completionChanges(a, a, "none", time.Time{}, nil, []string{"owned.txt"})
 	if err != nil || len(bad) != 0 {
 		t.Fatalf("bad=%v err=%v", bad, err)
 	}

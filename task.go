@@ -889,7 +889,7 @@ func runTaskWithProviderStop(t *Task, stop *providerStop) (retErr error) {
 func captureTaskChanges(t *Task) error {
 	root := repoRoot(t.Cwd)
 	var err error
-	t.Changed, t.ScopeViolations, err = completionChanges(t.Cwd, root, taskChangeBase(t), t.Baseline, t.Own)
+	t.Changed, t.ScopeViolations, err = completionChanges(t.Cwd, root, taskChangeBase(t), t.Started, t.Baseline, t.Own)
 	if err != nil {
 		return err
 	}

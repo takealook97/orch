@@ -5,7 +5,9 @@ import (
 	"os/exec"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 	"unicode"
 )
 
@@ -27,7 +29,12 @@ func promptHeadState(root string) (string, bool) {
 // baseline dirt, and commits since the supplied start commit. Only working-tree
 // changes are baseline-filtered: committing user dirt is still a worker change.
 // Commits made only on other branches remain outside this HEAD-based check.
-func completionChanges(cwd, root, base string, baseline map[string]string, owned []string) ([]string, []string, error) {
+//
+// When start is known and base is a commit that HEAD descends from, only commits whose
+// committer time is not earlier than start (truncated to the second) count: commits
+// created before the worker started, for example brought in by a fast-forward pull,
+// were not written by it.
+func completionChanges(cwd, root, base string, start time.Time, baseline map[string]string, owned []string) ([]string, []string, error) {
 	changed, err := changedFiles(root, "")
 	if err != nil {
 		return nil, nil, err
@@ -50,11 +57,11 @@ func completionChanges(cwd, root, base string, baseline map[string]string, owned
 		}
 	}
 	if (explicitBase(base) || base == emptyTree) && exec.Command("git", "-C", root, "rev-parse", "--verify", "--quiet", "HEAD").Run() == nil {
-		committed, err := gitOutput(root, "-c", "core.quotepath=off", "diff", "--no-renames", "--name-only", base, "HEAD", "--")
+		committed, err := committedChanges(root, base, start)
 		if err != nil {
 			return nil, nil, err
 		}
-		for _, f := range strings.Split(committed, "\n") {
+		for _, f := range committed {
 			add(f)
 		}
 	}
@@ -63,6 +70,41 @@ func completionChanges(cwd, root, base string, baseline map[string]string, owned
 	// such as ** can neither stage them as gitlinks nor count them.
 	_, changed = splitOrchWorktrees(root, changed)
 	return changed, repositoryScopeViolations(cwd, root, changed, owned), nil
+}
+
+// committedChanges lists files committed since base. With a known start and a base that
+// HEAD descends from, it keeps only files of commits created at or after the start. A
+// merge commit contributes only the files that differ from every parent (its conflict
+// resolutions and edits made in the merge itself), not what came in through a parent.
+func committedChanges(root, base string, start time.Time) ([]string, error) {
+	if start.IsZero() || base == emptyTree || exec.Command("git", "-C", root, "merge-base", "--is-ancestor", base, "HEAD").Run() != nil {
+		out, err := gitOutput(root, "-c", "core.quotepath=off", "diff", "--no-renames", "--name-only", base, "HEAD", "--")
+		if err != nil {
+			return nil, err
+		}
+		return strings.Split(out, "\n"), nil
+	}
+	out, err := gitOutput(root, "-c", "core.quotepath=off", "log", "--no-renames", "--name-only", "--cc", "--format=%x00%ct", base+"..HEAD", "--")
+	if err != nil {
+		return nil, err
+	}
+	since := start.Truncate(time.Second).Unix()
+	var files []string
+	keep := false
+	for _, line := range strings.Split(out, "\n") {
+		if strings.HasPrefix(line, "\x00") {
+			at, err := strconv.ParseInt(strings.TrimSpace(line[1:]), 10, 64)
+			if err != nil {
+				return nil, fmt.Errorf("git log committer time %q: %v", line[1:], err)
+			}
+			keep = at >= since
+			continue
+		}
+		if keep && line != "" {
+			files = append(files, line)
+		}
+	}
+	return files, nil
 }
 
 // Commit only accepted fresh paths. Unrelated staged or preexisting changes stay intact.
