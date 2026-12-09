@@ -341,6 +341,9 @@ func TestAppCloseAndLookupErrors(t *testing.T) {
 				}
 			}
 			err := appClose("tw", appIdentity{"run", "worker"})
+			if errors.Is(err, errAlreadyGone) {
+				err = nil
+			}
 			if mode == "lookup error" || mode == "inventory error" {
 				if err == nil {
 					t.Fatal("expected close error")
@@ -575,7 +578,7 @@ func TestAppSpawnOverflowAndClose(t *testing.T) {
 		t.Fatalf("overflow sequence=%d", saved.OverflowSeq)
 	}
 	for _, w := range workers {
-		if err := closeWorker(r.ID, w.Name); err != nil {
+		if err := closeWorker(r.ID, w.Name, "close"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -693,7 +696,7 @@ func TestAppCloseWaitsForDocument(t *testing.T) {
 				}
 				return
 			}
-			if err != nil || reads != 2 {
+			if !errors.Is(err, errAlreadyGone) || reads != 2 {
 				t.Fatalf("error=%v reads=%d", err, reads)
 			}
 		})
@@ -727,7 +730,7 @@ func TestAppCloseLayoutWarning(t *testing.T) {
 			if err = saveRun(r); err != nil {
 				t.Fatal(err)
 			}
-			if err = closeWorker(r.ID, "w"); err != nil {
+			if err = closeWorker(r.ID, "w", "close"); err != nil {
 				t.Fatal(err)
 			}
 			r, err = loadRun(r.ID)

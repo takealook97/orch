@@ -133,7 +133,10 @@ func paneExists(id string) (bool, error) {
 // closePane closes a pane and confirms its removal from the live pane list.
 func closePane(id string) error {
 	if backend() == "app" {
-		return appClose(id)
+		if err := appClose(id); !errors.Is(err, errAlreadyGone) {
+			return err
+		}
+		return nil
 	}
 	var lastErr error
 	for attempt := 0; attempt < 2; attempt++ {

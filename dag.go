@@ -612,7 +612,7 @@ func dagRun(runFlag string, timeout time.Duration, out io.Writer) (*dagState, er
 				continue
 			}
 			if err := prompt(runID, w.Name, filepath.Join(r.dir(), n.Contract), false, 0); err != nil {
-				_ = closeWorker(runID, w.Name)
+				_ = closeWorker(runID, w.Name, actorDag)
 				st.Nodes[name].Status, st.Nodes[name].Detail = "failed", err.Error()
 				fmt.Fprintf(out, "%s\tfailed\tprompt: %v\n", name, err)
 				continue

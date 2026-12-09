@@ -159,6 +159,12 @@ func appRemoveFinished(address string, owner appIdentity) {
 
 var errHCNotFound = errors.New("hc terminal not found")
 
+// errAlreadyGone reports that appClose found no terminal to close; callers treat it as success.
+var errAlreadyGone = errors.New("terminal already gone")
+
+// missingPollsBeforeGone is how many consecutive not-found lookups mark a never-seen terminal gone.
+const missingPollsBeforeGone = 3
+
 func hcGet(id string) (hcTerminal, error) {
 	var t hcTerminal
 	out, err := hcRun("get", id, "--json")
@@ -258,16 +264,16 @@ func appClose(id string, owners ...appIdentity) error {
 	if err != nil {
 		return err
 	}
-	if t.State == "" {
-		err = errHCNotFound
-	}
-	if err == nil && t.State != "finished" {
+	// An absent terminal is never killed or removed; only its removal from the inventory and
+	// the document is confirmed, and the caller learns that orch closed nothing.
+	gone := t.State == ""
+	if !gone && t.State != "finished" {
 		if _, err = hcRun("kill", address); err != nil {
 			return err
 		}
 	}
 	deadline := time.Now().Add(5 * time.Second)
-	for {
+	for !gone {
 		t, err = hcGet(address)
 		if errors.Is(err, errHCNotFound) || err == nil && t.State == "finished" {
 			break
@@ -280,7 +286,7 @@ func appClose(id string, owners ...appIdentity) error {
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if err == nil && appOwnedLabels(t, owner) {
+	if !gone && err == nil && appOwnedLabels(t, owner) {
 		if _, err = hcRun("rm", address); err != nil {
 			return err
 		}
@@ -328,6 +334,9 @@ func appClose(id string, owners ...appIdentity) error {
 			}
 		}
 		if !found {
+			if gone {
+				return errAlreadyGone
+			}
 			return nil
 		}
 		if time.Now().After(deadline) {
@@ -394,8 +403,17 @@ func appTerminalTail(address string, n int) string {
 
 func appWaitReady(address, cwd string) error {
 	deadline := time.Now().Add(timings.ReadyTimeout)
+	seen, missing := false, 0
 	for {
 		t, err := hcGet(address)
+		if errors.Is(err, errHCNotFound) {
+			missing++
+			if seen || missing >= missingPollsBeforeGone {
+				return fmt.Errorf("terminal %s disappeared during startup (closed or removed before the agent registered)", address)
+			}
+		} else if err == nil {
+			seen, missing = true, 0
+		}
 		if err == nil && t.State == "finished" {
 			exit := -1
 			if t.ExitCode != nil {
@@ -466,7 +484,7 @@ func appLaunch(r *Run, tab, cwd, name string, env, argv []string) (string, strin
 				}
 				lookupErr = fmt.Errorf("app pane lookup: %w (terminal %s state=%s exit=%v reason=%s screen: %s)", err, t.Address, terminal.State, exit, terminal.Reason, appTerminalTail(t.Address, 5))
 			}
-			_ = appClose(t.Address, appIdentity{r.ID, name})
+			_ = appClose(t.Address, appIdentity{r.ID, name}) // errAlreadyGone is fine here
 			return "", "", lookupErr
 		}
 		time.Sleep(50 * time.Millisecond)

@@ -146,7 +146,7 @@ func TestCRSpawnLifecycle(t *testing.T) {
 				if err != nil || w.Account != "cr" || !ran || !renamed || gets < 3 {
 					t.Fatalf("startup: %+v %v ran=%v renamed=%v gets=%d", w, err, ran, renamed, gets)
 				}
-				if err := closeWorker(r.ID, w.Name); err != nil {
+				if err := closeWorker(r.ID, w.Name, "close"); err != nil {
 					t.Fatal(err)
 				}
 			} else {

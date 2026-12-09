@@ -53,7 +53,7 @@ func waitAfterCompetingClose(t *testing.T, fallback bool) {
 			return fake.run(args...)
 		}
 		// The close finishes after wait took its snapshot but before the screen reply arrives.
-		if err := closeWorker(r.ID, name); err != nil {
+		if err := closeWorker(r.ID, name, "close"); err != nil {
 			t.Fatalf("competing close: %v", err)
 		}
 		saved, err := loadRun(r.ID)

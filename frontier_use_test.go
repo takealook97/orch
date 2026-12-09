@@ -158,7 +158,7 @@ func TestRecordedFrontierProducerStillCollects(t *testing.T) {
 	if status != "done" || err != nil {
 		t.Fatalf("status=%s err=%v out=%s", status, err, out)
 	}
-	if err := closeWorker(r.ID, w.Name); err != nil {
+	if err := closeWorker(r.ID, w.Name, "close"); err != nil {
 		t.Fatal(err)
 	}
 }

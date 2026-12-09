@@ -605,7 +605,7 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			if err != nil {
 				return fail(err)
 			}
-			cerr = closeWorker(id, pos[0])
+			cerr = closeWorker(id, pos[0], actorClose)
 		case *runFlag != "":
 			_, cerr = closeRun(*runFlag, false)
 		default:

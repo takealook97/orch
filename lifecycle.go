@@ -505,7 +505,7 @@ func replaceWorker(runID, name, reason string, sameKindSpent, confirmedCapacity 
 	if err := setStatus(runID, name, failStatus); err != nil {
 		return "", err
 	}
-	if err := closeWorker(runID, name); err != nil {
+	if err := closeWorker(runID, name, actorFallback); err != nil {
 		return "", fmt.Errorf("%s: fallback stopped because the old pane could not be closed: %w", name, err)
 	}
 	newName := fallbackName(r, name)
@@ -636,7 +636,7 @@ func collectWorker(runFlag, name string) (string, string, error) {
 		fmt.Fprintf(&b, "agent still working; pane left open\n")
 		return b.String(), "", nil
 	} else if w.Pane != "" {
-		if closeErr = closeWorker(runID, name); closeErr != nil {
+		if closeErr = closeWorker(runID, name, actorCollect); closeErr != nil {
 			fmt.Fprintf(&b, "pane close failed: %v\n", closeErr)
 		} else {
 			fmt.Fprintf(&b, "pane closure confirmed\n")
@@ -763,13 +763,28 @@ func collectWorker(runFlag, name string) (string, string, error) {
 	return b.String(), st, nil
 }
 
-func closeWorker(runID, name string) error { return closeWorkerAs(runID, name, "", false) }
+// Close actors name who closed a pane in the close event.
+const (
+	actorCollect  = "collect"
+	actorFallback = "fallback"
+	actorRunEnd   = "run-end"
+	actorClose    = "close"
+	actorAbort    = "abort"
+	actorDag      = "dag"
+	actorReap     = "reap"
+	actorWait     = "wait"
+)
 
-// closeWorkerAs closes a worker's pane; reap marks the close as the reaper's so wait and
-// collect still report the worker.
-// closeWorkerAs closes name's pane. A non-empty expect is the pane the caller observed: if the
-// name now points at another pane (the worker was closed and the name reused), nothing is closed.
-func closeWorkerAs(runID, name, expect string, reap bool) error {
+func closeWorker(runID, name, actor string) error { return closeWorkerAs(runID, name, "", actor) }
+
+// closeWorkerAs closes name's pane and records actor in the close event. A non-empty expect is
+// the pane the caller observed: if the name now points at another pane (the worker was closed
+// and the name reused), nothing is closed. The reap actor also marks the worker as reaped so
+// wait and collect still report it.
+func closeWorkerAs(runID, name, expect, actor string) error {
+	if actor == "" {
+		actor = "unknown"
+	}
 	unlock, err := lockHead(headID())
 	if err != nil {
 		return err
@@ -798,16 +813,20 @@ func closeWorkerAs(runID, name, expect string, reap bool) error {
 		return cleanRunOverflowWarning(runID)
 	}
 	var cerr error
-	if pane != "" {
-		if backend() == "app" {
-			cerr = appClose(terminal, appIdentity{runID, name})
+	gone := false
+	if backend() == "app" {
+		cerr = appClose(terminal, appIdentity{runID, name})
+		if errors.Is(cerr, errAlreadyGone) {
+			cerr, gone = nil, true
+		}
+	} else {
+		exists, probeErr := paneExists(pane)
+		if probeErr != nil {
+			cerr = probeErr
+		} else if exists {
+			cerr = closePane(pane)
 		} else {
-			exists, probeErr := paneExists(pane)
-			if probeErr != nil {
-				cerr = probeErr
-			} else if exists {
-				cerr = closePane(pane)
-			}
+			gone = true
 		}
 	}
 	persistErr := withRun(runID, func(r *Run) error {
@@ -827,8 +846,12 @@ func closeWorkerAs(runID, name, expect string, reap bool) error {
 				w.Status = "closed"
 			}
 			w.Pane = ""
-			r.event("close %s pane=%s", name, pane)
-			if reap {
+			suffix := ""
+			if gone {
+				suffix = " already-gone"
+			}
+			r.event("close %s pane=%s by=%s pid=%d%s", name, pane, actor, os.Getpid(), suffix)
+			if actor == actorReap {
 				w.Reaped = true
 				r.event("reap %s", name)
 			}
@@ -927,7 +950,7 @@ func closeRun(runID string, end bool) ([]string, error) {
 	}
 	var failed []string
 	for _, w := range r.liveWorkers() {
-		if err := closeWorker(runID, w.Name); err != nil {
+		if err := closeWorker(runID, w.Name, actorRunEnd); err != nil {
 			failed = append(failed, w.Name)
 		}
 	}
@@ -1217,6 +1240,9 @@ func gc(orphans bool) ([]string, error) {
 				var closeErr error
 				if backend() == "app" {
 					closeErr = appClose(w.Terminal, appIdentity{r.ID, w.Name})
+					if errors.Is(closeErr, errAlreadyGone) {
+						closeErr = nil
+					}
 				} else {
 					closeErr = closePane(w.Pane)
 				}

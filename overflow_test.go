@@ -237,7 +237,7 @@ func TestOverflowLastWorkerClosesTabAndProtectsUserPane(t *testing.T) {
 			}
 			r = got0(r)
 			tab := r.Workers[3].Tab
-			if err := closeWorker(r.ID, "worker-3"); err != nil {
+			if err := closeWorker(r.ID, "worker-3", "close"); err != nil {
 				t.Fatal(err)
 			}
 			if len(f.closed) != 0 {
@@ -246,7 +246,7 @@ func TestOverflowLastWorkerClosesTabAndProtectsUserPane(t *testing.T) {
 			if userPane {
 				f.tabs[tab] = append(f.tabs[tab], "user-pane")
 			}
-			err := closeWorker(r.ID, "worker-4")
+			err := closeWorker(r.ID, "worker-4", "close")
 			if userPane {
 				if err != nil || len(f.closed) != 0 || !slices.Contains(f.tabs[tab], "user-pane") {
 					t.Fatalf("user protection: %v %v", err, f.tabs)
@@ -355,14 +355,14 @@ func TestOverflowCleanupRetryAndReuse(t *testing.T) {
 	}
 	r = got0(r)
 	tab := r.Workers[3].Tab
-	if err := closeWorker(r.ID, "worker-3"); err != nil {
+	if err := closeWorker(r.ID, "worker-3", "close"); err != nil {
 		t.Fatal(err)
 	}
 	w, err := spawn(spawnOpts{Account: "same", Run: r.ID, Key: "codex-high-m", Reason: "exercise spawn behavior", Name: "replacement", Role: roleProduce})
 	if err != nil || w.Tab != tab || len(f.created) != 1 {
 		t.Fatalf("reuse: worker=%+v err=%v created=%v", w, err, f.created)
 	}
-	if err := closeWorker(r.ID, "replacement"); err != nil {
+	if err := closeWorker(r.ID, "replacement", "close"); err != nil {
 		t.Fatal(err)
 	}
 	f.keepEmpty = true // Exercise a Herdr tab that remains after its last pane closes.
@@ -373,14 +373,14 @@ func TestOverflowCleanupRetryAndReuse(t *testing.T) {
 		}
 		return original(args...)
 	}
-	if err := closeWorker(r.ID, "worker-4"); err != nil {
+	if err := closeWorker(r.ID, "worker-4", "close"); err != nil {
 		t.Fatalf("confirmed pane close failed: %v", err)
 	}
 	if !slices.Contains(got0(r).OverflowTabs, tab) {
 		t.Fatal("failed tab ID was forgotten")
 	}
 	herdrRun = original
-	if err := closeWorker(r.ID, "worker-4"); err != nil {
+	if err := closeWorker(r.ID, "worker-4", "close"); err != nil {
 		t.Fatal(err)
 	}
 	if len(got0(r).OverflowTabs) != 0 || !slices.Contains(f.closed, tab) {
@@ -470,7 +470,7 @@ func TestReproStaleOverflowPaneBlocksSpawn(t *testing.T) {
 				delete(f.tabs, ov)
 			}
 			if mode == "free-head" {
-				if err := closeWorker(r.ID, "w0"); err != nil {
+				if err := closeWorker(r.ID, "w0", "close"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -501,10 +501,10 @@ func TestReproUserPaneMakesEveryCloseFail(t *testing.T) {
 	r = got0(r)
 	ov := r.OverflowTabs[0]
 	f.tabs[ov] = append(f.tabs[ov], "user-pane")
-	if err := closeWorker(r.ID, "w3"); err != nil {
+	if err := closeWorker(r.ID, "w3", "close"); err != nil {
 		t.Fatal(err)
 	}
-	if err := closeWorker(r.ID, "w0"); err != nil {
+	if err := closeWorker(r.ID, "w0", "close"); err != nil {
 		t.Fatalf("unrelated close failed: %v", err)
 	}
 	if got0(r).worker("w0").Pane != "" || !slices.Contains(f.tabs[ov], "user-pane") {
@@ -550,7 +550,7 @@ func TestOverflowMalformedCreateCleanupAndMonotonicLabels(t *testing.T) {
 			if f.labels[first.Tab] != "orch-"+r.ID+"-2" {
 				t.Fatalf("failed create sequence reused: %v", f.labels)
 			}
-			if err := closeWorker(r.ID, "first"); err != nil {
+			if err := closeWorker(r.ID, "first", "close"); err != nil {
 				t.Fatal(err)
 			}
 			second := spawnOne("second")
@@ -566,7 +566,7 @@ func TestOverflowLayoutFailureDoesNotAbortHeadSpawn(t *testing.T) {
 	spawnOverflowN(t, r, 4)
 	ov := got0(r).OverflowTabs[0]
 	pane := f.tabs[ov][0]
-	if err := closeWorker(r.ID, "w0"); err != nil {
+	if err := closeWorker(r.ID, "w0", "close"); err != nil {
 		t.Fatal(err)
 	}
 	original := herdrRun

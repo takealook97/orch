@@ -174,7 +174,7 @@ func TestArchAuditClosePersistFailure(t *testing.T) {
 		}
 		return []byte(`{"result":{"panes":[]}}`), nil
 	}
-	if e := closeWorker(r.ID, "w"); e == nil {
+	if e := closeWorker(r.ID, "w", "close"); e == nil {
 		t.Fatal("persistence failure reported success")
 	}
 	fresh, e := loadRun(r.ID)

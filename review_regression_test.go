@@ -71,7 +71,7 @@ func TestReviewCloseMalformedUnrelatedTab(t *testing.T) {
 	hcRPC = func(string, any) (json.RawMessage, error) {
 		return json.RawMessage(`{"value":{"spaces":[{"tabs":[{"root":{"type":"block","id":"ph","content":{"terminal":"th"}}}]},{"tabs":[{"id":"empty"}]}]}}`), nil
 	}
-	if err := appClose("tw", appIdentity{"run", "worker"}); err != nil {
+	if err := appClose("tw", appIdentity{"run", "worker"}); !errors.Is(err, errAlreadyGone) {
 		t.Fatal(err)
 	}
 }

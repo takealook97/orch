@@ -452,7 +452,7 @@ func spawn(o spawnOpts) (*Worker, error) {
 			return nil
 		}); err != nil {
 			if backend() == "app" {
-				_ = appClose(terminal, appIdentity{r.ID, o.Name})
+				_ = appClose(terminal, appIdentity{r.ID, o.Name}) // errAlreadyGone is fine here
 			} else {
 				_ = closePane(pane)
 			}
@@ -599,12 +599,22 @@ func waitAgentRegistered(name, pane, cwd string, timeout time.Duration) error {
 
 // abortWorker closes a worker that failed to start and records why.
 func abortWorker(runID, name string, cause error) {
-	cerr := closeWorker(runID, name)
+	hadPane := false
+	if r, err := loadRun(runID); err == nil {
+		if w := r.worker(name); w != nil {
+			hadPane = w.Pane != ""
+		}
+	}
+	cerr := closeWorker(runID, name, actorAbort)
 	_ = withRun(runID, func(r *Run) error {
 		if w := r.worker(name); w != nil {
 			w.Status = "failed"
 			w.FailCause, w.FailDetail = FailStartFailed, truncateRunes(cause.Error(), failDetailMax)
-			r.event("start failed %s: %v (pane cleaned: %v)", name, cause, cerr)
+			if hadPane {
+				r.event("start failed %s: %v (pane cleaned: %v)", name, cause, cerr)
+			} else {
+				r.event("start failed %s: %v (pane already closed by another process)", name, cause)
+			}
 		}
 		return nil
 	})

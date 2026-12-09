@@ -178,7 +178,7 @@ func TestCloseSkipsReusedName(t *testing.T) {
 		x.Workers = append(x.Workers, &Worker{Name: "a~120000", Status: "done"}, &Worker{Name: "a", Pane: "w1:p9", Status: "prompted"})
 		return nil
 	})
-	if err := closeWorkerAs(r.ID, "a", "w1:p2", true); err != nil {
+	if err := closeWorkerAs(r.ID, "a", "w1:p2", "reap"); err != nil {
 		t.Fatal(err)
 	}
 	r2, _ := loadRun(r.ID)
