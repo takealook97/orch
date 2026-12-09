@@ -585,6 +585,7 @@ func abortWorker(runID, name string, cause error) {
 	_ = withRun(runID, func(r *Run) error {
 		if w := r.worker(name); w != nil {
 			w.Status = "failed"
+			w.FailCause, w.FailDetail = FailStartFailed, truncateRunes(cause.Error(), failDetailMax)
 			r.event("start failed %s: %v (pane cleaned: %v)", name, cause, cerr)
 		}
 		return nil

@@ -14,17 +14,19 @@ import (
 )
 
 type statsRow struct {
-	Kind            string   `json:"kind"`
-	Key             string   `json:"key"`
-	Purpose         string   `json:"purpose"`
-	N               int      `json:"n"`
-	Done            int      `json:"done"`
-	Failed          int      `json:"failed"`
-	TestFailures    *int     `json:"test_failures"`
-	ScopeViolations *int     `json:"scope_violations"`
-	Retries         *int     `json:"retries"`
-	Fallbacks       *int     `json:"fallbacks"`
-	MeanSeconds     *float64 `json:"mean_seconds"`
+	Kind            string         `json:"kind"`
+	Key             string         `json:"key"`
+	Purpose         string         `json:"purpose"`
+	N               int            `json:"n"`
+	Done            int            `json:"done"`
+	Failed          int            `json:"failed"`
+	Statuses        map[string]int `json:"statuses"`
+	FailCauses      map[string]int `json:"fail_causes,omitempty"`
+	TestFailures    *int           `json:"test_failures"`
+	ScopeViolations *int           `json:"scope_violations"`
+	Retries         *int           `json:"retries"`
+	Fallbacks       *int           `json:"fallbacks"`
+	MeanSeconds     *float64       `json:"mean_seconds"`
 	seconds         float64
 	durations       int
 }
@@ -70,7 +72,7 @@ func statsCommand(args []string, out io.Writer) int {
 		return 0
 	}
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "kind\tkey\tpurpose\tn\tdone\tfailed\ttest_failures\tscope_violations\tretries\tfallbacks\tmean_seconds")
+	fmt.Fprintln(tw, "kind\tkey\tpurpose\tn\tdone\tfailed\tblocked\tpartial\tquota\tother\ttest_failures\tscope_violations\tretries\tfallbacks\tmean_seconds")
 	number := func(n *int) string {
 		if n == nil {
 			return "-"
@@ -88,7 +90,9 @@ func statsCommand(args []string, out io.Writer) int {
 		if r.MeanSeconds != nil {
 			mean = fmt.Sprintf("%.1f", *r.MeanSeconds)
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\n", r.Kind, label(r.Key), label(r.Purpose), r.N, r.Done, r.Failed, number(r.TestFailures), number(r.ScopeViolations), number(r.Retries), number(r.Fallbacks), mean)
+		s := r.Statuses
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\n", r.Kind, label(r.Key), label(r.Purpose), r.N, r.Done,
+			s["failed"]+s["timeout"]+s["lost"], s["blocked"], s["partial"], s["quota"]+s["capacity"], s["content-blocked"], number(r.TestFailures), number(r.ScopeViolations), number(r.Retries), number(r.Fallbacks), mean)
 	}
 	if err = tw.Flush(); err != nil {
 		return 1
@@ -145,10 +149,11 @@ func collectStats(cutoff time.Time) (statsReport, error) {
 		id := [3]string{kind, key, purpose}
 		r := groups[id]
 		if r == nil {
-			r = &statsRow{Kind: kind, Key: key, Purpose: purpose}
+			r = &statsRow{Kind: kind, Key: key, Purpose: purpose, Statuses: map[string]int{}}
 			groups[id] = r
 		}
 		r.N++
+		r.Statuses[status]++
 		switch status {
 		case "done":
 			r.Done++
@@ -196,7 +201,22 @@ func collectStats(cutoff time.Time) (statsReport, error) {
 				continue
 			}
 			byHead[[3]string{headFamily, w.Family, w.Key}]++
-			r := row("pane", w.Key, w.Purpose, w.Status)
+			purpose := w.Purpose
+			if purpose == "" && w.Role != "" {
+				purpose = "(" + w.Role + ")"
+			}
+			r := row("pane", w.Key, purpose, w.Status)
+			scope := 0
+			if w.FailCause != "" {
+				if r.FailCauses == nil {
+					r.FailCauses = map[string]int{}
+				}
+				r.FailCauses[w.FailCause]++
+				if w.FailCause == FailScopeViolation {
+					scope = 1
+				}
+			}
+			add(&r.ScopeViolations, scope)
 			add(&r.Retries, w.CapacityRetries+w.BlockRetries)
 			fallback := 0
 			if w.FallbackOf != "" {

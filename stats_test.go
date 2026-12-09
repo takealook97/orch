@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -101,7 +102,7 @@ func TestStatsUnknownAndReadOnly(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
 		t.Fatal(err)
 	}
-	if len(report.Rows) != 1 || report.Rows[0].MeanSeconds != nil || report.Rows[0].TestFailures != nil || report.Rows[0].ScopeViolations != nil {
+	if len(report.Rows) != 1 || report.Rows[0].MeanSeconds != nil || report.Rows[0].TestFailures != nil || report.Rows[0].ScopeViolations == nil || *report.Rows[0].ScopeViolations != 0 {
 		t.Fatal(out.String())
 	}
 	after, _ := os.Stat(p)
@@ -288,5 +289,105 @@ func TestStatsHeadMissingReadOnlyAndMalformed(t *testing.T) {
 	b, _ := os.ReadFile(headSessionPath())
 	if string(b) != "{\n" {
 		t.Fatal("stats rewrote the summary log")
+	}
+}
+
+func writeStatsRun(t *testing.T, id string, workers []*Worker) {
+	t.Helper()
+	dir := runDir(id)
+	os.MkdirAll(dir, 0700)
+	b, err := json.Marshal(&Run{ID: id, Created: time.Now(), Workers: workers})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "run.json"), b, 0600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestStatsStatusBreakdown(t *testing.T) {
+	t.Setenv("ORCH_HOME", t.TempDir())
+	now := time.Now()
+	var workers []*Worker
+	for i, st := range []string{"done", "failed", "timeout", "lost", "blocked", "partial", "quota", "capacity", "content-blocked", "closed"} {
+		w := &Worker{Name: string(rune('a' + i)), Key: "k", Purpose: "p", Status: st, Started: now}
+		if st == "failed" {
+			w.FailCause = FailScopeViolation
+		}
+		workers = append(workers, w)
+	}
+	writeStatsRun(t, "s", workers)
+	var out bytes.Buffer
+	if code := statsCommand([]string{"--json"}, &out); code != 0 {
+		t.Fatal(out.String())
+	}
+	var report statsReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report.Rows) != 1 {
+		t.Fatal(out.String())
+	}
+	r := report.Rows[0]
+	if r.Failed != 8 || r.Done != 1 || r.N != 10 || len(r.Statuses) != 10 || r.Statuses["closed"] != 1 || r.Statuses["timeout"] != 1 || r.FailCauses["scope-violation"] != 1 || r.ScopeViolations == nil || *r.ScopeViolations != 1 {
+		t.Fatalf("%s", out.String())
+	}
+	out.Reset()
+	if statsCommand(nil, &out) != 0 {
+		t.Fatal(out.String())
+	}
+	lines := strings.Split(out.String(), "\n")
+	header := strings.Fields(lines[0])
+	want := strings.Fields("kind key purpose n done failed blocked partial quota other test_failures scope_violations retries fallbacks mean_seconds")
+	if strings.Join(header, " ") != strings.Join(want, " ") {
+		t.Fatalf("header=%q", lines[0])
+	}
+	fields := strings.Fields(lines[1])
+	sum := 0
+	for _, f := range fields[5:10] {
+		n, err := strconv.Atoi(f)
+		if err != nil {
+			t.Fatal(lines[1])
+		}
+		sum += n
+	}
+	if sum != r.Failed || fields[5] != "3" || fields[8] != "2" || fields[9] != "1" {
+		t.Fatalf("row=%q sum=%d", lines[1], sum)
+	}
+}
+
+func TestStatsGroupsByRoleWhenPurposeEmpty(t *testing.T) {
+	t.Setenv("ORCH_HOME", t.TempDir())
+	now := time.Now()
+	writeStatsRun(t, "g", []*Worker{
+		{Name: "a", Key: "k", Role: "produce", Status: "done", Started: now},
+		{Name: "b", Key: "k", Role: "recon", Status: "done", Started: now},
+		{Name: "c", Key: "k", Role: "produce", Purpose: "review", Status: "done", Started: now},
+	})
+	path := filepath.Join(runDir("g"), "tasks", "t", "task.json")
+	os.MkdirAll(filepath.Dir(path), 0700)
+	os.WriteFile(path, []byte(`{"kind":"do","key":"k","status":"done"}`), 0600)
+	var out bytes.Buffer
+	if code := statsCommand([]string{"--json"}, &out); code != 0 {
+		t.Fatal(out.String())
+	}
+	var report statsReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]string{}
+	for _, r := range report.Rows {
+		got[r.Kind+"/"+r.Purpose] = r.Key
+		if r.Kind == "pane" && r.ScopeViolations == nil {
+			t.Fatalf("pane scope_violations null: %s", out.String())
+		}
+	}
+	for _, k := range []string{"pane/(produce)", "pane/(recon)", "pane/review", "do/"} {
+		if _, ok := got[k]; !ok {
+			t.Fatalf("missing %s: %s", k, out.String())
+		}
+	}
+	if len(report.Rows) != 4 {
+		t.Fatal(out.String())
 	}
 }

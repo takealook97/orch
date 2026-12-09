@@ -642,6 +642,8 @@ func collectWorker(runFlag, name string) (string, string, error) {
 			_ = normalizeOwnedLayouts(r.HeadPane)
 		}
 	}
+	resultSt := st
+	var cause, detail string
 	var fresh []string
 	if w.Contract != "" && w.Cwd != "" {
 		body, err := os.ReadFile(w.Contract)
@@ -662,6 +664,7 @@ func collectWorker(runFlag, name string) (string, string, error) {
 				fresh, bad, err = completionChanges(w.Cwd, root, paneCommitBase(w), baseline, workerOwnedGlobs(w, string(body)))
 				if len(bad) > 0 {
 					st = "failed"
+					cause, detail = FailScopeViolation, "change outside owned files "+strings.Join(bad, ", ")
 					fmt.Fprintf(&b, "scope violation; marked failed: change outside owned files %s\n", strings.Join(bad, ", "))
 				}
 				if len(fresh) > 0 {
@@ -673,6 +676,7 @@ func collectWorker(runFlag, name string) (string, string, error) {
 		}
 		if err != nil {
 			st = "failed"
+			cause, detail = FailScopeUnchecked, err.Error()
 			fmt.Fprintf(&b, "scope could not be checked; marked failed: %v\n", err)
 		}
 
@@ -682,6 +686,7 @@ func collectWorker(runFlag, name string) (string, string, error) {
 		hash, err := commitCompletion(w.Worktree, runID, name, collectSummary(string(body)), fresh)
 		if err != nil {
 			st = "failed"
+			cause, detail = FailCommitFailed, err.Error()
 			fmt.Fprintf(&b, "worktree commit failed; left in %s: %v\n", w.Worktree, err)
 		} else if err := withRun(runID, func(r *Run) error {
 			x := r.worker(name)
@@ -706,6 +711,14 @@ func collectWorker(runFlag, name string) (string, string, error) {
 		}
 		x.Status = st
 		x.Accepted = closeErr == nil && (st == "done" || st == "partial")
+		if st != "failed" || resultSt == "failed" {
+			cause, detail = "", ""
+		}
+		detail = truncateRunes(detail, failDetailMax)
+		if cause != "" && x.FailCause != cause {
+			r.event("downgraded %s: %s -> failed (%s): %s", name, resultSt, cause, detail)
+		}
+		x.FailCause, x.FailDetail = cause, detail
 		return nil
 	}); err != nil {
 		return b.String(), st, err

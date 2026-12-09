@@ -51,6 +51,8 @@ type Worker struct {
 	Result          string    `json:"result"`
 	Status          string    `json:"status"` // spawned, prompted, done, blocked, partial, failed, quota, capacity, content-blocked, lost, closed
 	FallbackOf      string    `json:"fallback_of,omitempty"`
+	FailCause       string    `json:"fail_cause,omitempty"`  // why orch set failed; one of the Fail* constants
+	FailDetail      string    `json:"fail_detail,omitempty"` // at most failDetailMax runes
 	Tried           []string  `json:"tried,omitempty"`
 	// Baseline maps files already changed at prompt time to their content hash.
 	Baseline      map[string]string `json:"baseline,omitempty"`
@@ -114,6 +116,25 @@ func (r *Run) dir() string                  { return runDir(r.ID) }
 func (r *Run) contractPath(n string) string { return filepath.Join(r.dir(), "contracts", n+".md") }
 func (r *Run) resultPath(n string) string   { return filepath.Join(r.dir(), "results", n+".md") }
 func (r *Run) evidenceDir(n string) string  { return filepath.Join(r.dir(), "evidence", n) }
+
+// Causes recorded when orch itself marks a worker failed.
+const (
+	FailScopeViolation = "scope-violation"
+	FailScopeUnchecked = "scope-unchecked"
+	FailCommitFailed   = "commit-failed"
+	FailStartFailed    = "start-failed"
+)
+
+const failDetailMax = 300
+
+// truncateRunes cuts s to at most n runes on a rune boundary.
+func truncateRunes(s string, n int) string {
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n])
+}
 
 func (r *Run) event(format string, args ...any) {
 	r.Events = append(r.Events, Event{At: time.Now(), What: fmt.Sprintf(format, args...)})
