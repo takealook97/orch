@@ -47,7 +47,7 @@ func processGone(pid int) bool {
 
 func TestInventoryProbeStopsAtDeadline(t *testing.T) {
 	appTest(t)
-	appRun = defaultAppRun
+	appRun, appRunBounded = defaultAppRun, defaultAppRunBounded
 	pids := filepath.Join(t.TempDir(), "pids")
 	fakeInventory(t, `echo $$ > "`+pids+`"
 sleep 30 &
@@ -78,7 +78,7 @@ wait`)
 
 func TestInventoryProbeAnswers(t *testing.T) {
 	appTest(t)
-	appRun = defaultAppRun
+	appRun, appRunBounded = defaultAppRun, defaultAppRunBounded
 	fakeInventory(t, `echo '{"spaces":[{"id":"s","tabs":[{"id":"t","terminals":[{"terminal":"here","pane":"p"}]}]}]}'`)
 	deadline := time.Now().Add(10 * time.Second)
 	if !inventoryMissesBy("gone", deadline) {

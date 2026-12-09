@@ -202,7 +202,7 @@ func TestAppWaitReadyInventoryProbeBounded(t *testing.T) {
 		return []byte(`{}`), nil
 	}
 	// A real command, so the probe's own bound is what stops it; a mock cannot be interrupted.
-	appRun = defaultAppRun
+	appRun, appRunBounded = defaultAppRun, defaultAppRunBounded
 	fakeInventory(t, "sleep 30")
 	start := time.Now()
 	err := appWaitReady("tw", "/cwd")

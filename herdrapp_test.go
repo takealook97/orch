@@ -18,9 +18,9 @@ func appTest(t *testing.T) {
 	t.Setenv("ORCH_MUX", "app")
 	t.Setenv("HC_TERMINAL_ID", "th")
 	t.Setenv("ORCH_HOME", t.TempDir())
-	oldHC, oldApp, oldRPC, oldTiming := hcRun, appRun, hcRPC, timings
+	oldHC, oldApp, oldBounded, oldRPC, oldTiming := hcRun, appRun, appRunBounded, hcRPC, timings
 	t.Cleanup(func() {
-		hcRun, appRun, hcRPC, timings = oldHC, oldApp, oldRPC, oldTiming
+		hcRun, appRun, appRunBounded, hcRPC, timings = oldHC, oldApp, oldBounded, oldRPC, oldTiming
 		headLocation.Lock()
 		headLocation.terminal = ""
 		headLocation.Unlock()

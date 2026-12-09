@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"reflect"
 	"slices"
 	"strings"
 	"syscall"
@@ -34,13 +33,16 @@ var appRun = defaultAppRun
 
 func defaultAppRun(args ...string) ([]byte, error) { return muxCommand("herdr-app", args...) }
 
-// appRunWithin runs an app command under its own time bound. When appRun has been replaced
-// (tests, wrappers) the replacement answers and carries its own bound.
-func appRunWithin(timeout time.Duration, args ...string) ([]byte, error) {
-	if reflect.ValueOf(appRun).Pointer() != reflect.ValueOf(defaultAppRun).Pointer() {
-		return appRun(args...)
-	}
+// appRunBounded runs an app command under its own time bound. Tests replace it together
+// with appRun so the stub answers.
+var appRunBounded = defaultAppRunBounded
+
+func defaultAppRunBounded(timeout time.Duration, args ...string) ([]byte, error) {
 	return boundedControl("herdr-app", args, withoutHCTerminal(os.Environ()), timeout)
+}
+
+func appRunWithin(timeout time.Duration, args ...string) ([]byte, error) {
+	return appRunBounded(timeout, args...)
 }
 
 // Each request uses a bounded connect session; document versions protect writes across sessions.
