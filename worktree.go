@@ -303,54 +303,61 @@ func discardWorktree(state worktreeState) error {
 	if state.DiscardDir == "" {
 		return nil
 	}
-	// A successful add -b means the branch did not exist before it.
+	// The branch came from this call's own git branch, and the add made the checkout.
 	return discardOwn(state.DiscardBase, state.DiscardDir, state.DiscardBranch, false)
 }
 
-// ownCheckout proves dir is the checkout this call's add created: the branch did
-// not exist before the add, and HEAD at dir names exactly that branch now.
-func ownCheckout(dir, branch string, branchBefore bool) bool {
-	if branchBefore {
-		return false
-	}
-	head, err := gitOutput(dir, "symbolic-ref", "--short", "HEAD")
-	return err == nil && head == branch
+// ownCheckout proves dir is a checkout of branch: HEAD at dir is the symbolic ref
+// refs/heads/<branch>, compared in full so a same-name tag cannot alter it.
+func ownCheckout(dir, branch string) bool {
+	head, err := gitOutput(dir, "symbolic-ref", "HEAD")
+	return err == nil && head == "refs/heads/"+branch
 }
 
-// discardOwn removes what this call's add created, never forced. The checkout is
-// removed only when ownCheckout proves it is this call's own; otherwise the
-// directory is not touched. The branch is deleted only when it did not exist
-// before the add and exists now. The error names what of this call's own remains.
-func discardOwn(base, dir, branch string, branchBefore bool) error {
+// discardOwn removes what this call created, never forced. The branch is this
+// call's own (its git branch succeeded). The checkout is removed only when
+// ownCheckout proves it is that branch's; otherwise the directory is not touched.
+// pathBefore says the path existed before the add, so it is not this call's to
+// name. The error names everything of this call's that may remain.
+func discardOwn(base, dir, branch string, pathBefore bool) error {
 	var errs []error
+	proof := ownCheckout(dir, branch)
 	dirLeft := false
-	if ownCheckout(dir, branch, branchBefore) {
+	if proof {
 		if _, err := gitOutput(base, "worktree", "remove", dir); err != nil {
 			errs = append(errs, err)
 			dirLeft = true
 		}
 	}
-	branchLeft := false
-	if !branchBefore && branchExists(base, branch) {
-		if dirLeft {
-			// A branch checked out in a worktree that stays cannot be deleted.
-			branchLeft = true
-		} else if _, err := gitOutput(base, "branch", "-d", branch); err != nil {
+	if branchExists(base, branch) && !dirLeft {
+		// Git refuses to delete a branch that is still checked out.
+		if _, err := gitOutput(base, "branch", "-d", branch); err != nil {
 			errs = append(errs, err)
-			branchLeft = true
 		}
 	}
-	if len(errs) == 0 {
+	branchLeft := branchExists(base, branch)
+	_, statErr := os.Lstat(dir)
+	pathNow := statErr == nil && !pathBefore
+	var notes []string
+	switch {
+	case pathNow && proof && branchLeft:
+		notes = append(notes, fmt.Sprintf("worktree left at %s (branch %s)", dir, branch))
+	case pathNow && proof:
+		notes = append(notes, fmt.Sprintf("worktree left at %s", dir))
+	case pathNow:
+		notes = append(notes, fmt.Sprintf("checkout at %s left in place (HEAD is not %s)", dir, branch))
+		if branchLeft {
+			notes = append(notes, fmt.Sprintf("branch %s left", branch))
+		}
+	case branchLeft:
+		notes = append(notes, fmt.Sprintf("branch %s left", branch))
+	}
+	if len(notes) == 0 && len(errs) == 0 {
 		return nil
 	}
-	note := ""
-	switch {
-	case dirLeft && branchLeft:
-		note = fmt.Sprintf("worktree left at %s (branch %s)", dir, branch)
-	case dirLeft:
-		note = fmt.Sprintf("worktree left at %s", dir)
-	default:
-		note = fmt.Sprintf("branch %s left", branch)
+	note := strings.Join(notes, "; ")
+	if len(errs) == 0 {
+		return errors.New(note)
 	}
 	return fmt.Errorf("%s: %w", note, errors.Join(errs...))
 }
@@ -500,11 +507,17 @@ func prepareWorktree(runID, name, cwd, explicit string, disabled bool, out io.Wr
 	if err != nil {
 		return state, err
 	}
-	branchBefore := branchExists(root, state.Branch)
-	if _, err := gitOutput(root, "worktree", "add", "-b", state.Branch, target, "HEAD"); err != nil {
-		// The add can fail after it registered a worktree or created the branch (a
-		// post-checkout hook). Remove only what this call's add provably created.
-		if derr := discardOwn(root, target, state.Branch, branchBefore); derr != nil {
+	// A branch created by its own command is certainly this call's: Git makes a ref
+	// only when none exists, and a failure here has created nothing.
+	if _, err := gitOutput(root, "branch", state.Branch, "HEAD"); err != nil {
+		return state, err
+	}
+	_, lstatErr := os.Lstat(target)
+	pathBefore := lstatErr == nil
+	if _, err := gitOutput(root, "worktree", "add", target, state.Branch); err != nil {
+		// The add can fail after it registered a worktree (a post-checkout hook).
+		// Remove only what this call's own branch and checkout provably are.
+		if derr := discardOwn(root, target, state.Branch, pathBefore); derr != nil {
 			err = fmt.Errorf("%w; %v", err, derr)
 		}
 		return state, err

@@ -134,7 +134,7 @@ func TestQuotaDiscardConcurrentAdd(t *testing.T) {
 	bin := t.TempDir()
 	shim := `#!/bin/sh
 if [ "$3" = worktree ] && [ "$4" = add ] && [ "$6" = orch/run-impl ]; then
-  "$REAL_GIT" -C "$2" worktree add -b concurrent "$7" HEAD || exit 99
+  "$REAL_GIT" -C "$2" worktree add -b concurrent "$5" HEAD || exit 99
 fi
 exec "$REAL_GIT" "$@"
 `
@@ -294,8 +294,8 @@ func TestQuotaDiscardOwnership(t *testing.T) {
 				if derr == nil || !strings.Contains(derr.Error(), "branch orch/run-impl left") || !branchPresent(root, "orch/run-impl") {
 					t.Fatalf("%s: expected the branch named as left: %v", mode, derr)
 				}
-			} else if derr != nil || branchPresent(root, "orch/run-impl") {
-				t.Fatalf("%s: own unchecked-out branch should be deleted: %v", mode, derr)
+			} else if want := "checkout at " + wt + " left in place (HEAD is not orch/run-impl)"; derr == nil || !strings.Contains(derr.Error(), want) || strings.Contains(derr.Error(), "branch orch/run-impl left") || branchPresent(root, "orch/run-impl") {
+				t.Fatalf("%s: own unchecked-out branch should be deleted and the directory named: %v", mode, derr)
 			}
 		}
 	})
