@@ -89,7 +89,7 @@ func waitWorkers(runFlag string, names []string, timeout time.Duration, fallback
 				}
 				if t.Status == "running" {
 					if why := taskDead(t); why != "" {
-						t.Status, t.Note = "failed", why
+						markTaskDead(t, why)
 						if err := saveTask(t); err != nil {
 							return outcomes, err
 						}

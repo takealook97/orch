@@ -65,9 +65,11 @@ func quotaID(kind, account, profile string) string {
 // profileVars name the environment variable that selects each kind's profile directory.
 var profileVars = map[string]string{"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR"}
 
-// accountProfile returns the cleaned absolute profile directory a "same" or "default"
-// account launches with, or "" for other labels and unset variables.
-func accountProfile(kind string, acc Account) string {
+// accountProfile returns the profile directory a "same" or "default" account launches
+// with, as the worker sees it from dir: a relative value is joined to dir, then
+// symlinks are resolved (the cleaned absolute path when that fails). It returns ""
+// for other labels and unset variables.
+func accountProfile(kind string, acc Account, dir string) string {
 	if acc.Label != "same" && acc.Label != "default" {
 		return ""
 	}
@@ -77,8 +79,14 @@ func accountProfile(kind string, acc Account) string {
 	}
 	for _, kv := range acc.Env {
 		if v, ok := strings.CutPrefix(kv, prefix); ok && v != "" {
+			if !filepath.IsAbs(v) && dir != "" {
+				v = filepath.Join(dir, v)
+			}
 			if abs, err := filepath.Abs(v); err == nil {
-				return filepath.Clean(abs)
+				v = abs
+			}
+			if real, err := filepath.EvalSymlinks(v); err == nil {
+				return real
 			}
 			return filepath.Clean(v)
 		}
@@ -191,7 +199,7 @@ const quotaWindowLines = 3
 
 // quotaWindow returns the last line quota detection matches plus the two lines after
 // it, so unrelated scrollback cannot supply a reset time. A screen without a
-// detectable quota line is returned whole.
+// detectable quota line gives an empty window, so the default cooldown applies.
 func quotaWindow(screen string) string {
 	lines := tailLines(screen)
 	at := -1
@@ -202,7 +210,7 @@ func quotaWindow(screen string) string {
 		}
 	}
 	if at < 0 {
-		return screen
+		return ""
 	}
 	return strings.Join(lines[at:min(at+quotaWindowLines, len(lines))], "\n")
 }
@@ -283,6 +291,9 @@ func noteQuota(runID string, w *Worker, screen string) {
 	if w == nil || w.QuotaRecorded {
 		return
 	}
+	if quotaCooldown() == 0 || !stableAccount(w.Account) {
+		return // nothing is written, so the worker's one record stays unused
+	}
 	if err := recordQuota(w.Kind, w.Account, w.QuotaProfile, w.Key, screen, runID+"/"+w.Name, time.Now()); err != nil {
 		fmt.Fprintln(os.Stderr, "orch: warning: record quota cooldown:", err)
 		return
@@ -326,18 +337,46 @@ func clearQuotaAfterDone(w *Worker, status string) {
 
 var errQuotaCooldown = errors.New("quota exhausted")
 
-// quotaCooling reports whether a candidate key would itself be refused for cooldown.
-// The shared labels resolve to the candidate kind's own Head login.
-func quotaCooling(m Model, acc Account, now time.Time) bool {
-	if acc.Label == "same" || acc.Label == "default" {
-		acc = sameAccount(m.Kind)
+// candidateAccount resolves the account a candidate kind would really launch with,
+// the way spawn does: the pane account mode for hook, best and cr, else the shared
+// labels as the kind's own Head login. ok is false when it cannot be resolved.
+func candidateAccount(o spawnOpts, kind string, acc Account) (Account, bool) {
+	if o.Account == "hook" || o.Account == "best" || acc.Label == "cr" {
+		got, _, err := paneAccount(o.Account, kind, o.Exclude)
+		return got, err == nil
 	}
-	_, ok := quotaActive(m.Kind, acc.Label, accountProfile(m.Kind, acc), now)
-	return ok
+	if acc.Label == "same" || acc.Label == "default" {
+		return sameAccount(kind), true
+	}
+	return acc, true
+}
+
+// quotaLaunchDir is the directory spawn launches in before a worktree exists.
+func quotaLaunchDir(o spawnOpts) string {
+	dir := o.Cwd
+	if o.Worktree != "" {
+		dir = o.Worktree
+	}
+	if dir == "" {
+		dir, _ = os.Getwd()
+	}
+	return dir
+}
+
+// quotaCooling reports whether a candidate key would itself be refused for cooldown,
+// or cannot be checked because its account does not resolve.
+func quotaCooling(o spawnOpts, m Model, acc Account, now time.Time) bool {
+	cand, ok := candidateAccount(o, m.Kind, acc)
+	if !ok {
+		return true
+	}
+	_, cooling := quotaActive(m.Kind, cand.Label, accountProfile(m.Kind, cand, quotaLaunchDir(o)), now)
+	return cooling
 }
 
 // quotaFallback walks the purpose chain for the first candidate that is not in
-// cooldown and that spawn's own pre-launch validation would accept.
+// cooldown under the account it would launch with, and that spawn's own
+// pre-launch validation would accept.
 func quotaFallback(o spawnOpts, m Model, acc Account, authors, critics []string, now time.Time) (Model, bool) {
 	if o.Purpose == "" {
 		return Model{}, false
@@ -349,7 +388,7 @@ func quotaFallback(o spawnOpts, m Model, acc Account, authors, critics []string,
 			return Model{}, false
 		}
 		tried = append(tried, next.Key)
-		if checkFrontierUse(next.Key, o.Role, o.Purpose) != nil || checkMediumReason(next.Key, o.Role, o.Reason) != nil || quotaCooling(next, acc, now) {
+		if checkFrontierUse(next.Key, o.Role, o.Purpose) != nil || checkMediumReason(next.Key, o.Role, o.Reason) != nil || quotaCooling(o, next, acc, now) {
 			continue
 		}
 		return next, true
@@ -362,7 +401,7 @@ func quotaGate(o spawnOpts, m Model, acc Account, authors, critics []string, now
 	if o.IgnoreQuota || o.Fallback != "" {
 		return m, "", nil
 	}
-	e, ok := quotaActive(m.Kind, acc.Label, accountProfile(m.Kind, acc), now)
+	e, ok := quotaActive(m.Kind, acc.Label, accountProfile(m.Kind, acc, quotaLaunchDir(o)), now)
 	if !ok {
 		return m, "", nil
 	}

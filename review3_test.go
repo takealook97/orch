@@ -1,0 +1,178 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Regression tests for the crit-fix review (findings 1-7).
+
+// crit-fix 1: waiting on a dead task ends it at its last heartbeat plus one beat, so it
+// cannot absorb a later producer's scope violation.
+func TestScopeDeadTaskAfterWaitNotAttributed(t *testing.T) {
+	scopeEnv(t)
+	cwd := t.TempDir()
+	scopeRepo(t, cwd)
+	r := scopeRun(t)
+	now := time.Now()
+	old := now.Add(-72 * time.Hour)
+	task := &Task{ID: "task-1", Run: r.ID, Kind: "do", Status: "running", Cwd: cwd, Own: []string{"extra.txt"},
+		Pid: deadPid(t), Heartbeat: old, Started: old, Dir: taskPath(r.ID, "task-1")}
+	os.MkdirAll(taskPath(r.ID, "task-1"), 0700)
+	if err := writeTask(task); err != nil {
+		t.Fatal(err)
+	}
+	withRun(r.ID, func(x *Run) error { x.Tasks = append(x.Tasks, task); return nil })
+	if _, err := waitWorkers(r.ID, []string{"task-1"}, time.Second, false); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readTask(r.ID, "task-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := old.Add(timings.TaskHeartbeat); got.Status != "failed" || !got.Finished.Equal(want) {
+		t.Fatalf("status=%s finished=%v want %v", got.Status, got.Finished, want)
+	}
+	os.WriteFile(filepath.Join(cwd, "extra.txt"), []byte("x"), 0600)
+	addScopeWorker(t, r.ID, &Worker{Name: "p", Role: "produce", Cwd: cwd, Status: "closed", Prompted: now.Add(-time.Hour)}, "- base commit: none\n- Owned files (glob): owned.txt\n")
+	out, st, _ := collectWorker(r.ID, "p")
+	loaded, _ := loadRun(r.ID)
+	if st != "failed" || loaded.worker("p").FailCause != FailScopeViolation {
+		t.Fatalf("st=%s cause=%s out=%s", st, loaded.worker("p").FailCause, out)
+	}
+}
+
+// crit-fix 4: a legacy pending task without Queued or Started has no interval.
+func TestScopeLegacyPendingTaskNotAttributed(t *testing.T) {
+	scopeEnv(t)
+	cwd := t.TempDir()
+	scopeRepo(t, cwd)
+	r := scopeRun(t)
+	now := time.Now()
+	raw := fmt.Sprintf(`{"id":"task-1","kind":"do","status":"pending","cwd":%q,"own":["extra.txt"],"pid":%d,"heartbeat":%q}`,
+		cwd, os.Getpid(), now.Add(-time.Hour).Format(time.RFC3339Nano))
+	var task Task
+	if err := json.Unmarshal([]byte(raw), &task); err != nil {
+		t.Fatal(err)
+	}
+	task.Run = r.ID
+	withRun(r.ID, func(x *Run) error { x.Tasks = append(x.Tasks, &task); return nil })
+	os.WriteFile(filepath.Join(cwd, "extra.txt"), []byte("x"), 0600)
+	addScopeWorker(t, r.ID, &Worker{Name: "p", Role: "produce", Cwd: cwd, Status: "closed", Prompted: now.Add(-time.Minute)}, "- base commit: none\n- Owned files (glob): owned.txt\n")
+	out, st, _ := collectWorker(r.ID, "p")
+	if st != "failed" || strings.Contains(out, "owned by another worker or task") {
+		t.Fatalf("st=%s out=%s", st, out)
+	}
+}
+
+// crit-fix 2: in hook mode the fallback walk checks each candidate under the account
+// that candidate's kind would really launch with.
+func TestQuotaFallbackHookAccountPerKind(t *testing.T) {
+	quotaHome(t)
+	t.Setenv("ORCH_ACCOUNT_CMD", "echo LABEL=$1-user #")
+	now := time.Now()
+	for _, k := range []string{"codex", "claude"} {
+		if err := recordQuota(k, k+"-user", "", k, "", "r/"+k, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, _ := modelByKey("codex-low-h")
+	acc := Account{Label: "codex-user"}
+	o := spawnOpts{Name: "recon", Role: roleRecon, Purpose: "explore", Account: "hook"}
+	_, _, err := quotaGate(o, m, acc, nil, nil, now)
+	if err == nil || strings.Contains(err.Error(), "claude-low-h") {
+		t.Fatalf("refusal recommends a cooling account: %v", err)
+	}
+	o.QuotaReroute = true
+	if got, _, err := quotaGate(o, m, acc, nil, nil, now); err != nil || strings.HasPrefix(got.Key, "claude-") {
+		t.Fatalf("reroute started on a cooling account: %v %s", err, got.Key)
+	}
+}
+
+// crit-fix 3: a relative profile resolves against the launch directory, and a symlink
+// to a cooling profile is the same profile.
+func TestQuotaProfileRelativeAndSymlink(t *testing.T) {
+	quotaHome(t)
+	now := time.Now()
+	root := t.TempDir()
+	left, right := filepath.Join(root, "left"), filepath.Join(root, "right")
+	for _, d := range []string{left, right} {
+		os.MkdirAll(filepath.Join(d, "profile"), 0700)
+	}
+	acc := Account{Label: "same", Env: []string{"CODEX_HOME=profile"}}
+	if err := recordQuota("codex", "same", accountProfile("codex", acc, left), "codex-low-h", "", "r/l", now); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := quotaActive("codex", "same", accountProfile("codex", acc, right), now); ok {
+		t.Error("sibling launch directory refused on another profile's stop")
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(filepath.Join(left, "profile"), link); err != nil {
+		t.Fatal(err)
+	}
+	alias := Account{Label: "same", Env: []string{"CODEX_HOME=" + link}}
+	if _, ok := quotaActive("codex", "same", accountProfile("codex", alias, ""), now); !ok {
+		t.Error("symlink to a cooling profile not refused")
+	}
+}
+
+// crit-fix 5: a slow inventory probe does not stretch readiness past ReadyTimeout.
+func TestAppWaitReadyInventoryProbeBounded(t *testing.T) {
+	appTest(t)
+	timings.ReadyTimeout = 30 * time.Millisecond
+	timings.ReadyPoll = 2 * time.Millisecond
+	hcRun = func(args ...string) ([]byte, error) {
+		if args[0] == "get" {
+			return nil, errHCNotFound
+		}
+		return []byte(`{}`), nil
+	}
+	const probe = 400 * time.Millisecond
+	appRun = func(args ...string) ([]byte, error) {
+		time.Sleep(probe)
+		return nil, errors.New("app slow")
+	}
+	start := time.Now()
+	err := appWaitReady("tw", "/cwd")
+	if took := time.Since(start); took > 150*time.Millisecond {
+		t.Fatalf("readiness took %v with a %v probe", took, probe)
+	}
+	if err == nil || !strings.Contains(err.Error(), "not ready") || strings.Contains(err.Error(), "disappeared") {
+		t.Fatalf("err %v", err)
+	}
+}
+
+// crit-fix 6: a quota seen with the cooldown disabled leaves the worker's record unused.
+func TestQuotaDisabledKeepsRecordUnused(t *testing.T) {
+	quotaHome(t)
+	r := scopeRun(t)
+	w := &Worker{Name: "w", Kind: "agy", Account: "same", Key: "gemini-medium-m"}
+	withRun(r.ID, func(x *Run) error { x.Workers = append(x.Workers, w); return nil })
+	t.Setenv("ORCH_QUOTA_COOLDOWN", "0")
+	noteQuota(r.ID, w, "quota")
+	if w.QuotaRecorded {
+		t.Fatal("disabled cooldown marked the worker recorded")
+	}
+	t.Setenv("ORCH_QUOTA_COOLDOWN", "")
+	noteQuota(r.ID, w, "quota")
+	if !w.QuotaRecorded {
+		t.Fatal("quota not recorded after re-enabling")
+	}
+	if _, ok := quotaActive("agy", "same", "", time.Now()); !ok {
+		t.Fatal("no entry written")
+	}
+}
+
+// crit-fix 7: a screen without a quota line gives the default cooldown.
+func TestQuotaWindowWithoutMarkerUsesDefault(t *testing.T) {
+	now := time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)
+	if got := quotaUntil("Agent: cached in 15 minutes", now, defaultQuotaCooldown); !got.Equal(now.Add(defaultQuotaCooldown)) {
+		t.Fatalf("until %v", got)
+	}
+}

@@ -421,7 +421,7 @@ func spawn(o spawnOpts) (*Worker, error) {
 		}
 		w := &Worker{
 			Terminal: terminal, Name: o.Name, Key: m.Key, ModelID: displayModelID(m, resolvedID), ModelRaw: resolvedID, Family: m.Family, Kind: m.Kind, Pane: pane, Tab: tab, Role: o.Role,
-			Purpose: o.Purpose, Reason: o.Reason, Reviews: o.Reviews, Account: acc.Label, QuotaProfile: accountProfile(m.Kind, acc), Cwd: cwd, Worktree: o.Worktree,
+			Purpose: o.Purpose, Reason: o.Reason, Reviews: o.Reviews, Account: acc.Label, QuotaProfile: accountProfile(m.Kind, acc, cwd), Cwd: cwd, Worktree: o.Worktree,
 			Result: r.resultPath(o.Name), Status: "spawned", Started: time.Now(),
 			FallbackOf: o.Fallback, Tried: append(slices.Clone(o.Tried), m.Key), TriedAccounts: triedAcc,
 		}

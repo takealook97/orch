@@ -73,7 +73,8 @@ func TestQuotaCooldown(t *testing.T) {
 			{"try again in 40 hours", now.Add(24 * time.Hour)},
 		}
 		for _, c := range cases {
-			if got := quotaUntil(c.screen, now, quotaCooldown()); !got.Equal(c.want) {
+			// The reset hint is read only from the quota line and the lines after it.
+			if got := quotaUntil("usage limit reached\n"+c.screen, now, quotaCooldown()); !got.Equal(c.want) {
 				t.Errorf("%q: got %v want %v", c.screen, got, c.want)
 			}
 		}

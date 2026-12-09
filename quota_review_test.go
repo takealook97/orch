@@ -20,15 +20,15 @@ func TestQuotaReviewProfileIdentity(t *testing.T) {
 		a, b := t.TempDir(), t.TempDir()
 		t.Setenv(c.env, a)
 		accA := sameAccount(c.kind)
-		if err := recordQuota(c.kind, accA.Label, accountProfile(c.kind, accA), c.key, "", "r/a", now); err != nil {
+		if err := recordQuota(c.kind, accA.Label, accountProfile(c.kind, accA, ""), c.key, "", "r/a", now); err != nil {
 			t.Fatal(err)
 		}
 		t.Setenv(c.env, b)
 		accB := sameAccount(c.kind)
-		if _, ok := quotaActive(c.kind, accB.Label, accountProfile(c.kind, accB), now); ok {
+		if _, ok := quotaActive(c.kind, accB.Label, accountProfile(c.kind, accB, ""), now); ok {
 			t.Errorf("%s: profile B refused on profile A's stop", c.kind)
 		}
-		if _, ok := quotaActive(c.kind, accA.Label, accountProfile(c.kind, accA), now); !ok {
+		if _, ok := quotaActive(c.kind, accA.Label, accountProfile(c.kind, accA, ""), now); !ok {
 			t.Errorf("%s: profile A no longer refused", c.kind)
 		}
 	}
@@ -51,7 +51,7 @@ func TestQuotaReviewFallbackSkipsCooling(t *testing.T) {
 	now := time.Now()
 	for _, k := range []string{"codex", "claude"} {
 		acc := sameAccount(k)
-		if err := recordQuota(k, acc.Label, accountProfile(k, acc), k, "", "r/w", now); err != nil {
+		if err := recordQuota(k, acc.Label, accountProfile(k, acc, ""), k, "", "r/w", now); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -69,7 +69,7 @@ func TestQuotaReviewFallbackSkipsCooling(t *testing.T) {
 	}
 	// With every candidate cooling there is no next-key clause and the node keeps its key.
 	agy := sameAccount("agy")
-	if err := recordQuota("agy", agy.Label, accountProfile("agy", agy), "gemini-medium-m", "", "r/g", now); err != nil {
+	if err := recordQuota("agy", agy.Label, accountProfile("agy", agy, ""), "gemini-medium-m", "", "r/g", now); err != nil {
 		t.Fatal(err)
 	}
 	got, ev, err = quotaGate(o, m, acc, nil, nil, now)
@@ -88,7 +88,7 @@ func TestQuotaReviewRerouteNeedsReason(t *testing.T) {
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	now := time.Now()
 	acc := sameAccount("codex")
-	if err := recordQuota("codex", acc.Label, accountProfile("codex", acc), "codex-high-l", "", "r/w", now); err != nil {
+	if err := recordQuota("codex", acc.Label, accountProfile("codex", acc, ""), "codex-high-l", "", "r/w", now); err != nil {
 		t.Fatal(err)
 	}
 	m, _ := modelByKey("codex-high-l")

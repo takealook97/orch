@@ -411,6 +411,25 @@ func appTerminalTail(address string, n int) string {
 	return tail
 }
 
+// inventoryMissesBy runs the inventory probe only while readiness time remains and
+// stops waiting for it at the deadline; a probe that has not answered proves nothing.
+func inventoryMissesBy(address string, deadline time.Time) bool {
+	left := time.Until(deadline)
+	if left <= 0 {
+		return false
+	}
+	answer := make(chan bool, 1)
+	go func() { answer <- appInventoryMisses(address) }()
+	timer := time.NewTimer(left)
+	defer timer.Stop()
+	select {
+	case missed := <-answer:
+		return missed
+	case <-timer.C:
+		return false
+	}
+}
+
 func appWaitReady(address, cwd string) error {
 	deadline := time.Now().Add(timings.ReadyTimeout)
 	seen, missing := false, 0
@@ -420,7 +439,7 @@ func appWaitReady(address, cwd string) error {
 			missing++
 			// hc get and the app inventory appLaunch used are separate lookups: the terminal is
 			// gone only when both miss it. A failed inventory lookup proves nothing.
-			if (seen || missing >= missingPollsBeforeGone) && appInventoryMisses(address) {
+			if (seen || missing >= missingPollsBeforeGone) && inventoryMissesBy(address, deadline) {
 				return fmt.Errorf("terminal %s disappeared during startup before the agent registered; check the run's close events for this worker and the Herdr.app logs before retrying", address)
 			}
 		} else {

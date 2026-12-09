@@ -278,6 +278,15 @@ func stampTaskFinished(t *Task) {
 	}
 }
 
+// markTaskDead fails a task found dead. It ended no later than its last heartbeat
+// plus one beat, not when the death was discovered.
+func markTaskDead(t *Task, why string) {
+	t.Status, t.Note = "failed", why
+	if t.Finished.IsZero() && !t.Heartbeat.IsZero() {
+		t.Finished = t.Heartbeat.Add(timings.TaskHeartbeat)
+	}
+}
+
 func saveTask(t *Task) error {
 	stampTaskFinished(t)
 	if err := writeTask(t); err != nil {
