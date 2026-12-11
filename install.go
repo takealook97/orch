@@ -95,7 +95,7 @@ func backup(dir, path string) error {
 		return err
 	}
 	defer in.Close()
-	out, err := os.Create(dest)
+	out, err := os.OpenFile(dest, os.O_WRONLY|os.O_CREATE|os.O_TRUNC, 0600)
 	if err != nil {
 		return err
 	}
@@ -173,6 +173,7 @@ func (r *installReport) add(format string, a ...any) {
 
 func install(repo string, dry bool) (*installReport, error) {
 	rep := &installReport{}
+	codexHooksPath := codexHooks()
 	repo, _ = filepath.Abs(repo)
 	if _, err := os.Stat(filepath.Join(repo, "skill", "SKILL.md")); err != nil {
 		return nil, fmt.Errorf("not a repository path: %s (skill/SKILL.md missing). specify with --repo", repo)
@@ -215,12 +216,12 @@ func install(repo string, dry bool) (*installReport, error) {
 		return rep, err
 	}
 	// Validate all inputs before writing any constitution or hook config.
-	for _, p := range append(constitutionFiles(), claudeSettings(), codexHooks(), agyHooks()) {
+	for _, p := range append(constitutionFiles(), claudeSettings(), codexHooksPath, agyHooks()) {
 		if info, e := os.Lstat(p); e == nil && !info.Mode().IsRegular() {
 			return rep, fmt.Errorf("non-regular config preserved: %s", p)
 		}
 	}
-	for _, p := range []string{claudeSettings(), codexHooks(), agyHooks()} {
+	for _, p := range []string{claudeSettings(), codexHooksPath, agyHooks()} {
 		if s, e := readJSONFile(p); e != nil {
 			return rep, e
 		} else if p == agyHooks() {
@@ -330,7 +331,7 @@ func install(repo string, dry bool) (*installReport, error) {
 	} else {
 		return nil, err
 	}
-	if s, err := readJSONFile(codexHooks()); err == nil {
+	if s, err := readJSONFile(codexHooksPath); err == nil {
 		hooks, _ := s["hooks"].(map[string]any)
 		if hooks == nil {
 			hooks = map[string]any{}
@@ -339,14 +340,14 @@ func install(repo string, dry bool) (*installReport, error) {
 		ensurePromptHook(hooks, hookCommand(bin, "codex-prompt"), owners("codex-prompt")...)
 		ensureEventHook(hooks, "Stop", hookCommand(bin, "codex-stop"), owners("codex-stop")...)
 		s["hooks"] = hooks
-		before, _ := os.ReadFile(codexHooks())
-		changed, err := writeHooks(codexHooks(), before, s)
+		before, _ := os.ReadFile(codexHooksPath)
+		changed, err := writeHooks(codexHooksPath, before, s)
 		if err != nil {
 			return nil, err
 		}
-		rep.add("Codex hook %s: %s", hookState(added, changed), codexHooks())
-		if changed {
-			rep.add("Codex: trust new or changed orch hooks (including codex-stop) once on /hooks")
+		rep.add("Codex hook %s: %s", hookState(added, changed), codexHooksPath)
+		if !dry {
+			reportCodexHookTrust(rep, filepath.Dir(codexHooksPath), bin, save)
 		}
 	} else {
 		return nil, err

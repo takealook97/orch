@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"testing"
 	"time"
 )
@@ -11,6 +12,7 @@ import (
 // Legacy fixtures must not inherit the real terminal running the test suite.
 // App tests install explicit stubs; an unstubbed app operation must never reach live Herdr.
 func TestMain(m *testing.M) {
+	lookupCodexForTrust = func() (string, error) { return "", exec.ErrNotFound }
 	_ = os.Unsetenv("HC_TERMINAL_ID")
 	_ = os.Unsetenv("ORCH_MUX")
 	herdrRun = func(args ...string) ([]byte, error) { return nil, fmt.Errorf("unstubbed herdr: %v", args) }

@@ -408,6 +408,10 @@ func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if _, err := modelByKey(*key); err != nil {
 			return fail(err)
 		}
+		if err := validateWorkerRole(*role); err != nil {
+			fmt.Fprintln(stderr, "orch:", err)
+			return 2
+		}
 		if err := checkFrontierUse(*key, *role, ""); err != nil {
 			return fail(err)
 		}
