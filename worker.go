@@ -189,6 +189,13 @@ func sameFamilyProducers(r *Run) bool {
 	return count >= 3
 }
 
+func validateWorkerRole(role string) error {
+	if !slices.Contains(roles, role) {
+		return fmt.Errorf("unknown --role %q (%s)", role, strings.Join(roles, "|"))
+	}
+	return nil
+}
+
 func spawn(o spawnOpts) (*Worker, error) {
 	if err := requireHead(); err != nil {
 		return nil, err
@@ -207,8 +214,8 @@ func spawn(o spawnOpts) (*Worker, error) {
 	if strings.HasPrefix(o.Name, "task-") {
 		return nil, fmt.Errorf("name %q is reserved for one-off tasks", o.Name)
 	}
-	if !slices.Contains(roles, o.Role) {
-		return nil, fmt.Errorf("unknown --role %q (%s)", o.Role, strings.Join(roles, "|"))
+	if err := validateWorkerRole(o.Role); err != nil {
+		return nil, err
 	}
 	if o.Purpose != "" {
 		if _, ok := chains[o.Purpose]; !ok {
@@ -536,11 +543,14 @@ func startWorkerAgent(name, pane, cwd string, args []string) error {
 		time.Sleep(timings.StartRetry)
 		_, startErr = herdrRun(args...)
 		if startErr != nil && !strings.Contains(startErr.Error(), "agent_not_ready") && !paneShowsTrust(pane) {
+			if err := legacyHookReview(name, pane); err != nil {
+				return err
+			}
 			return startErr
 		}
 	}
 	if err := waitAgentRegistered(name, pane, cwd, timings.ReadyTimeout); err != nil {
-		if startErr != nil {
+		if startErr != nil && !errors.Is(err, errCodexHookReview) {
 			return fmt.Errorf("%w (start: %v)", err, startErr)
 		}
 		return err
@@ -559,6 +569,9 @@ func confirmAgentLive(name, pane, cwd string) error {
 	info, err := agentGet(name)
 	if err == nil && info.Pane != pane {
 		err = fmt.Errorf("agent lookup returned pane %q", info.Pane)
+	}
+	if reviewErr := legacyHookReview(name, pane); reviewErr != nil {
+		return reviewErr
 	}
 	trust := paneShowsTrust(pane)
 	switch {
@@ -594,6 +607,9 @@ func waitAgentRegistered(name, pane, cwd string, timeout time.Duration) error {
 			break
 		}
 		time.Sleep(min(timings.ReadyPoll, remaining))
+	}
+	if err := legacyHookReview(name, pane); err != nil {
+		return err
 	}
 	cause := "CLI startup, login, or shell launch failure; no folder-trust dialog detected"
 	if paneShowsTrust(pane) {
@@ -658,6 +674,24 @@ func withinHeadCwd(dir string) bool {
 		return false
 	}
 	return within(head, dir)
+}
+
+var errCodexHookReview = errors.New("waiting on Codex hook review: run orch install to trust orch hooks, or trust them on /hooks")
+
+func hookReviewError(kind, id, text string) error {
+	text = strings.ToLower(text)
+	if strings.Contains(text, "hooks need review") || strings.Contains(text, "hook is new or changed") {
+		return fmt.Errorf("%s %s is %w", kind, id, errCodexHookReview)
+	}
+	return nil
+}
+
+func legacyHookReview(name, pane string) error {
+	out, err := herdrRun("pane", "read", pane, "--source", "recent-unwrapped", "--lines", "40")
+	if err != nil {
+		return nil
+	}
+	return hookReviewError("agent", name, string(out))
 }
 
 // paneShowsTrust reads the raw pane (the agent name may not be registered yet).
@@ -730,6 +764,11 @@ func waitReady(name, cwd string, timeout time.Duration) error {
 			trusted = acceptTrust(name, cwd)
 		}
 		time.Sleep(timings.ReadyPoll)
+	}
+	if text, err := agentRead(name, 40); err == nil {
+		if reviewErr := hookReviewError("agent", name, text); reviewErr != nil {
+			return reviewErr
+		}
 	}
 	return fmt.Errorf("agent %s is not ready (blocked or login required); inspect with orch read %s", name, name)
 }

@@ -29,7 +29,7 @@ make install     # check(vet, test, playbook check) -> link ~/.local/bin/orch ->
 orch doctor
 ```
 
-`orch install` first backs up any file it will change to `~/.orch/backups/<timestamp>/`. After installing, if you use Codex as the Head, you must trust the new hook once on the `/hooks` screen before it runs.
+`orch install` first backs up any file it will change to `~/.orch/backups/<timestamp>/`. Install automatically trusts orch’s own Codex hooks. If automatic trust fails, install reports the reason and directs you to `/hooks`.
 
 ## Start with direct or light
 
@@ -148,4 +148,4 @@ Long `/goal` sessions can use a frozen criteria list and a budget. Start with `o
 
 Every spawn/do needs `--serves N[,M]`; fixes use `--fix-of SHARD` (or spawn names `fix-api` / `fix2-api`) and default to two rounds per shard. New runs link automatically to the active goal of the Head pane. Discoveries outside the list go to `orch goal note "..."`, not more work. Inspect progress with `orch goal status` and finish with `orch goal check`: exit 0 means met, 1 checks failed, 2 bad file/no active goal, 3 budget stopped, and 4 criteria tampered. At the budget stop, report results and backlog and ask the user before `orch goal extend --hours N --max-workers N --reason "user: ..."`. `orch goal end` prints the backlog.
 
-Claude and Codex prompt hooks provide goal setup context for matching prompts and restrict Claude edit tools and Codex `apply_patch` edits (including shell heredoc patches) to the goal's Scope, allowing orch/Claude configuration and temporary files. Trust the new `codex-prompt` hook once in Codex `/hooks`. The managed Head execution guard additionally redirects recognized execution and direct edits; its precise coverage is documented in [operations](docs/operations.md). agy has no prompt hook. See the skill's Goals section for the full file format and flow.
+Claude and Codex prompt hooks provide goal setup context for matching prompts and restrict Claude edit tools and Codex `apply_patch` edits (including shell heredoc patches) to the goal's Scope, allowing orch/Claude configuration and temporary files. The managed Head execution guard additionally redirects recognized execution and direct edits; its precise coverage is documented in [operations](docs/operations.md). agy has no prompt hook. See the skill's Goals section for the full file format and flow.

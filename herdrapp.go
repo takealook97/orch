@@ -458,6 +458,13 @@ func appWaitReady(address, cwd string) error {
 				seen = true
 			}
 		}
+		if time.Now().After(deadline) || (err == nil && (t.State == "finished" || t.Status != nil)) {
+			if text, readErr := agentRead(address, 40); readErr == nil {
+				if reviewErr := hookReviewError("terminal", address, text); reviewErr != nil {
+					return reviewErr
+				}
+			}
+		}
 		if err == nil && t.State == "finished" {
 			exit := -1
 			if t.ExitCode != nil {
