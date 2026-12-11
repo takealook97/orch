@@ -84,6 +84,7 @@ class HeadDirect(unittest.TestCase):
     def test_decision_rule(self):
         def mk(arm, inp, q, task="t", status="done"):
             return dict(task=task, repetition=0, arm=arm, cls="small", status=status, head={"input_sum": inp},
+                        head_edits=dict(calls=1, denied=0, ok=int(arm == "direct")),
                         worker=None, wall_ms=1, quality_passed=q, quality_total=4)
         two = lambda d1, g1, d2, g2: [mk("direct", d1[0], d1[1], "a"), mk("delegate", g1[0], g1[1], "a"),
                                       mk("direct", d2[0], d2[1], "b"), mk("delegate", g2[0], g2[1], "b")]
@@ -101,6 +102,64 @@ class HeadDirect(unittest.TestCase):
         self.assertFalse(f["adopt"]); self.assertFalse(f["quality_equal"]); self.assertEqual(f["n_pairs"], 0)
         cf = two((60, 4), (100, 4), (60, 4), (100, 4)); cf[0]["status"] = "cleanup_failed"
         self.assertFalse(hd.decision(cf)["adopt"])
+
+    def test_prompt_per_arm(self):
+        task = hd.TASKS[0]
+        direct, delegate = hd.head_prompt(task, "direct"), hd.head_prompt(task, "delegate")
+        self.assertTrue(direct.endswith(hd.DIRECT_RULE))
+        self.assertIn("ORCH_HEAD_DIRECT_MAX_LINES=20", direct)
+        self.assertEqual(delegate, task["prompt"] + hd.HEAD_SUFFIX)
+        self.assertNotIn(hd.DIRECT_RULE.strip(), delegate)
+        self.assertEqual(hd.head_command(task, arm="direct")[-1], direct)
+        self.assertEqual(hd.head_command(task, arm="delegate")[-1], delegate)
+        with tempfile.TemporaryDirectory() as tmp:
+            hd.main(["schedule", "--repetitions", "1", "--limit", "1", "--root", tmp])
+            sched = json.loads(Path(tmp, "schedule.json").read_text())
+            self.assertEqual(sched["prompt_suffix"]["direct"], hd.HEAD_SUFFIX + hd.DIRECT_RULE)
+            self.assertEqual(sched["prompt_suffix"]["delegate"], hd.HEAD_SUFFIX)
+
+    def test_count_head_edits(self):
+        def use(i, name, sid="s", side=False):
+            return dict(type="assistant", sessionId=sid, isSidechain=side,
+                        message=dict(content=[dict(type="tool_use", id=i, name=name, input={})]))
+
+        def res(i, text, err=False, sid="s", side=False):
+            return dict(type="user", sessionId=sid, isSidechain=side,
+                        message=dict(content=[dict(type="tool_result", tool_use_id=i, is_error=err,
+                                                   content=[dict(type="text", text=text)])]))
+        events = [use("a", "Edit"), res("a", "File updated"),
+                  use("b", "MultiEdit"), res("b", "Hook blocked: Head execution is delegated to workers"),
+                  use("c", "Write"), res("c", "boom", err=True),
+                  use("d", "Read"), res("d", "content"),
+                  use("w1", "Edit", sid="worker"), res("w1", "ok", sid="worker"),
+                  use("w2", "Edit", side=True), res("w2", "ok", side=True)]
+        with tempfile.TemporaryDirectory() as tmp:
+            t = Path(tmp, "s.jsonl")
+            t.write_text("\n".join(json.dumps(e) for e in events) + "\nnot json\n")
+            self.assertEqual(hd.count_head_edits(t, "s"), dict(calls=3, denied=2, ok=1))
+            self.assertIsNone(hd.count_head_edits(Path(tmp, "missing.jsonl"), "s"))
+
+    def test_invalid_switch_and_explicit_adopt_line(self):
+        def mk(arm, inp, task, ok):
+            return dict(task=task, repetition=0, arm=arm, cls="small", status="done", head={"input_sum": inp},
+                        head_edits=None if ok is None else dict(calls=ok, denied=0, ok=ok),
+                        worker=None, wall_ms=1, quality_passed=4, quality_total=4)
+        rows = [mk("direct", 60, "a", 0), mk("delegate", 100, "a", 0),
+                mk("direct", 60, "b", None), mk("delegate", 100, "b", 0)]
+        d = hd.decision(rows)
+        self.assertFalse(d["adopt"])
+        self.assertIn("invalid: direct arm did not use direct edits (0/2)", d["text"])
+        self.assertTrue(d["text"].endswith("adopt=false"))
+        half = [dict(r) for r in rows]
+        half[0]["head_edits"] = dict(calls=1, denied=0, ok=1)
+        ok = hd.decision(half)
+        self.assertTrue(ok["adopt"]); self.assertTrue(ok["text"].endswith("adopt=true"))
+        short = hd.decision(half[:2])
+        self.assertFalse(short["adopt"]); self.assertIn("insufficient", short["text"])
+        self.assertTrue(short["text"].endswith("adopt=false"))
+        worse = [dict(r, quality_passed=3) if r["arm"] == "direct" else r for r in half]
+        self.assertTrue(hd.decision(worse)["text"].endswith("adopt=false"))
+        self.assertTrue(hd.decision([])["text"].endswith("adopt=false"))
 
     def test_attempt_env_whitelist(self):
         base = {"ORCH_ROLE": "worker", "ORCH_RUN": "foreign", "ORCH_WORKER": "evalx", "HC_TERMINAL_ID": "host-pane",
@@ -257,7 +316,8 @@ class HeadDirect(unittest.TestCase):
 
         def result(row):
             return dict(row, status="done", cls="small", quality_passed=4, quality_total=4,
-                        head={"input_sum": 60 if row["arm"] == "direct" else 100})
+                        head={"input_sum": 60 if row["arm"] == "direct" else 100},
+                        head_edits=dict(calls=1, denied=0, ok=1 if row["arm"] == "direct" else 0))
 
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

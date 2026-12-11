@@ -35,6 +35,12 @@ DEFAULT_REPS = 2
 HIDDEN_TIMEOUT = 60
 SAVING_THRESHOLD = 0.30
 HEAD_SUFFIX = "\n\nYou are the orch Head; follow your orch rules."
+# The candidate rule text that would ship if the switch is adopted; only the direct arm sees it.
+DIRECT_RULE = ("\n\nORCH_HEAD_DIRECT_MAX_LINES=20 is set for this session: when a change touches one existing file at a "
+               "location you already know and changes at most 20 lines, make it yourself with Edit or MultiEdit instead "
+               "of delegating; still delegate investigation, tests (orch test), new files and anything larger.")
+EDIT_TOOLS = ("Edit", "MultiEdit", "Write")
+DENIED_MARK = "Head execution is delegated"
 
 BASE = {
     "shop/__init__.py": "",
@@ -260,8 +266,53 @@ def transcript_path(cwd, session, home=None, config_dir=None):
     return bases[0] / name / f"{session}.jsonl"
 
 
-def head_command(task, model=MODEL):
-    return ["claude", "-p", "--model", model, "--output-format", "json", task["prompt"] + HEAD_SUFFIX]
+def prompt_suffix(arm):
+    return HEAD_SUFFIX + (DIRECT_RULE if arm == "direct" else "")
+
+
+def head_prompt(task, arm):
+    return task["prompt"] + prompt_suffix(arm)
+
+
+def head_command(task, model=MODEL, arm="delegate"):
+    return ["claude", "-p", "--model", model, "--output-format", "json", head_prompt(task, arm)]
+
+
+def _result_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(_result_text(c.get("text", c.get("content", ""))) if isinstance(c, dict) else str(c)
+                        for c in content)
+    return ""
+
+
+def count_head_edits(transcript, session=None):
+    """Edit/MultiEdit/Write calls of the Head session itself (sidechains and other sessions ignored).
+    Returns {calls, denied, ok}, or None when the transcript is unreadable."""
+    try:
+        lines = Path(transcript).read_text().splitlines()
+    except (OSError, TypeError):
+        return None
+    calls, results = [], {}
+    for line in lines:
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(ev, dict) or ev.get("isSidechain") or (session and ev.get("sessionId", session) != session):
+            continue
+        content = (ev.get("message") or {}).get("content")
+        for c in content if isinstance(content, list) else []:
+            if not isinstance(c, dict):
+                continue
+            if c.get("type") == "tool_use" and c.get("name") in EDIT_TOOLS:
+                calls.append(c.get("id"))
+            elif c.get("type") == "tool_result":
+                results[c.get("tool_use_id")] = bool(c.get("is_error")) or DENIED_MARK in _result_text(c.get("content"))
+    denied = sum(results.get(i, False) for i in calls)
+    ok = sum(i in results and not results[i] for i in calls)
+    return dict(calls=len(calls), denied=denied, ok=ok)
 
 
 # Only these caller variables reach the child. Everything else (ORCH_ROLE, ORCH_RUN, ORCH_WORKER, other ORCH_*,
@@ -453,11 +504,11 @@ def run_attempt(attempt, row, timeout=DEFAULT_TIMEOUT, orch="orch", model=MODEL,
     attempt = Path(attempt)
     ws, orch_home = attempt / "workspace", attempt / "orch-home"
     env = attempt_env(row["arm"], orch_home)
-    head, measure = None, None
+    head, measure, head_edits, session, transcript, exit_code, wall_ms = None, None, None, None, None, None, None
     try:
         make_workspace(ws, task, env=env)
         orch_home.mkdir(parents=True, exist_ok=True)
-        cmd = head_command(task, model)
+        cmd = head_command(task, model, row["arm"])
         started_unix, started = time.time(), time.monotonic()
         try:
             res = runner(cmd, cwd=ws, env=env, capture_output=True, text=True, timeout=timeout)
@@ -475,6 +526,7 @@ def run_attempt(attempt, row, timeout=DEFAULT_TIMEOUT, orch="orch", model=MODEL,
         session = parse_claude_json(stdout).get("session_id")
         transcript = transcript_path(ws, session, env.get("HOME"), env.get("CLAUDE_CONFIG_DIR")) if session else None
         if transcript and transcript.exists():
+            head_edits = count_head_edits(transcript, session)
             try:
                 m = runner([orch, "__measure-head", "--session", session, "--session-file", str(transcript)],
                            cwd=ws, env=env, capture_output=True, text=True, timeout=120)
@@ -495,7 +547,7 @@ def run_attempt(attempt, row, timeout=DEFAULT_TIMEOUT, orch="orch", model=MODEL,
         status = "hidden_incomplete"
     return dict(**row, cls=task["cls"], status=status, exit_code=exit_code, wall_ms=wall_ms, session=session,
                 transcript=str(transcript) if transcript else None, measure=measure, cleanup=cleanup,
-                head_row_found=head is not None,
+                head_row_found=head is not None, head_edits=head_edits,
                 head={k: (head or {}).get(k) for k in HEAD_FIELDS}, worker=worker_usage(orch_home),
                 quality_passed=passed, quality_total=total)
 
@@ -530,7 +582,8 @@ def run_all(root, rows, timeout=DEFAULT_TIMEOUT, orch="orch", model=MODEL, runne
         if attempt.exists():
             attempt.rename(attempt.with_name(attempt.name + ".stale-%d" % time.time_ns()))
         attempt.mkdir(parents=True)
-        experiment.persist(attempt / "intent.json", dict(row, manifest_id=manifest_id))
+        experiment.persist(attempt / "intent.json", dict(row, manifest_id=manifest_id,
+                                                         prompt=head_prompt(BY_ID[row["task"]], row["arm"])))
         start = time.monotonic()
         try:
             result = run_attempt(attempt, row, timeout, orch, model, runner)
@@ -554,6 +607,7 @@ METRICS = {
     "head_delegations": lambda r: (r.get("head") or {}).get("delegations"),
     "worker_input": lambda r: (r.get("worker") or {}).get("input"),
     "worker_output": lambda r: (r.get("worker") or {}).get("output"),
+    "head_edits_ok": lambda r: (r.get("head_edits") or {}).get("ok"),
     "duration_s": lambda r: None if r.get("wall_ms") is None else r["wall_ms"] / 1000,
 }
 
@@ -569,6 +623,7 @@ def summarize(rows, scheduled):
         g.update(n=len(rs), n_head_measured=sum(METRICS["head_input_sum"](r) is not None for r in rs),
                  n_worker_measured=sum(r.get("worker") is not None for r in rs),
                  quality_passed=sum(r["quality_passed"] for r in rs), quality_total=sum(r["quality_total"] for r in rs),
+                 head_edits_ok_attempts=sum(bool(_edits_ok(r)) for r in rs),
                  tasks_fully_passed=sum(r["quality_passed"] == r["quality_total"] for r in rs))
         g["pass_rate"] = g["quality_passed"] / g["quality_total"] if g["quality_total"] else None
         out[key] = g
@@ -584,6 +639,8 @@ def summarize(rows, scheduled):
             a, b = f(p["direct"]), f(p["delegate"])
             d[name] = None if a is None or b is None else a - b
         d["quality_passed"] = p["direct"]["quality_passed"] - p["delegate"]["quality_passed"]
+        d["head_edits_ok_direct"] = METRICS["head_edits_ok"](p["direct"])
+        d["head_edits_ok_delegate"] = METRICS["head_edits_ok"](p["delegate"])
         diffs.append(d)
     return dict(groups=out, paired_differences_direct_minus_delegate=diffs, scheduled_attempts=scheduled,
                 recorded_attempts=len(rows), complete_pairs=len(diffs), missing_attempts=scheduled - len(rows),
@@ -609,7 +666,24 @@ def matched_small_pairs(rows):
     return [p for _, p in sorted(pairs.items()) if set(p) == set(ARMS) and all(_valid(p[a]) for a in ARMS)]
 
 
+def _edits_ok(r):
+    ok = (r.get("head_edits") or {}).get("ok")
+    return _count(ok) and ok >= 1
+
+
 def decision(rows, threshold=SAVING_THRESHOLD):
+    """Validity gate first: at least half the small-task direct attempts must contain a successful Head edit.
+    The text always ends with an explicit adopt=true or adopt=false line."""
+    direct = [r for r in rows if r.get("cls") == "small" and r.get("arm") == "direct"]
+    used = sum(bool(_edits_ok(r)) for r in direct)
+    d = _rule(rows, threshold)
+    if direct and used * 2 < len(direct):
+        d = dict(d, adopt=False, invalid=True, text=f"invalid: direct arm did not use direct edits ({used}/{len(direct)})")
+    d = dict(d, direct_edit_attempts=used, direct_attempts=len(direct))
+    return dict(d, text=d["text"] + f"\nadopt={'true' if d['adopt'] else 'false'}")
+
+
+def _rule(rows, threshold):
     """Plan 2c on matched pairs only: switch on reduces Head inclusive input on small tasks by >= threshold
     with equal quality. Failed, cleanup_failed or unmeasured attempts never count."""
     pairs = matched_small_pairs(rows)
@@ -652,22 +726,25 @@ def render(root):
     experiment.persist(root / "summary.json", s)
     experiment.persist(root / "rows.json", rows)
     fmt = lambda v: "—" if v is None else (f"{v:.0f}" if isinstance(v, (int, float)) and abs(v) >= 10 else f"{v:.2f}" if isinstance(v, float) else str(v))
+    suffixes = sched.get("prompt_suffix") or {}
     lines = ["# head_direct: Head small edits (direct, switch 20 lines) versus delegation", "",
+             *[f"- prompt suffix {arm}: {json.dumps(suffixes[arm])}" for arm in ARMS if arm in suffixes],
              f"- attempts recorded {s['recorded_attempts']}/{s['scheduled_attempts']}, complete pairs {s['complete_pairs']}",
              "- Medians over measured attempts only; missing values stay missing (—).", "",
-             "| class/arm | n | Head input | Head output | requests | delegations | worker input | worker output | duration s | pass rate | Head measured |",
-             "|---|---|---|---|---|---|---|---|---|---|---|"]
+             "| class/arm | n | Head input | Head output | requests | delegations | Head edits ok | worker input | worker output | duration s | pass rate | Head measured |",
+             "|---|---|---|---|---|---|---|---|---|---|---|---|"]
     for key, g in s["groups"].items():
         lines.append(f"| {key} | {g['n']} | {fmt(g['head_input_sum'])} | {fmt(g['head_output_sum'])} | {fmt(g['head_requests'])} | "
-                     f"{fmt(g['head_delegations'])} | {fmt(g['worker_input'])} | {fmt(g['worker_output'])} | "
+                     f"{fmt(g['head_delegations'])} | {g['head_edits_ok_attempts']}/{g['n']} | {fmt(g['worker_input'])} | {fmt(g['worker_output'])} | "
                      f"{fmt(g['duration_s'])} | {fmt(g['pass_rate'])} | {g['n_head_measured']}/{g['n']} |")
     lines += ["", "## Paired differences (direct − delegate)", "",
-              "| task | rep | Head input | Head output | requests | worker input | duration s | hidden passed |", "|---|---|---|---|---|---|---|---|"]
+              "| task | rep | Head input | Head output | requests | Head edits ok (direct/delegate) | worker input | duration s | hidden passed |",
+              "|---|---|---|---|---|---|---|---|---|"]
     for d in s["paired_differences_direct_minus_delegate"]:
         lines.append(f"| {d['task']} | {d['repetition']} | {fmt(d['head_input_sum'])} | {fmt(d['head_output_sum'])} | "
-                     f"{fmt(d['head_requests'])} | {fmt(d['worker_input'])} | {fmt(d['duration_s'])} | {d['quality_passed']} |")
+                     f"{fmt(d['head_requests'])} | {fmt(d['head_edits_ok_direct'])}/{fmt(d['head_edits_ok_delegate'])} | {fmt(d['worker_input'])} | {fmt(d['duration_s'])} | {d['quality_passed']} |")
     lines += ["", s["rule"]["text"], "",
-              "Only observed numbers are reported; the sample is small (2 repetitions) and no saving beyond them is claimed.", ""]
+              f"Only observed numbers are reported; the sample is small ({sched.get('repetitions', '?')} repetitions) and no saving beyond them is claimed.", ""]
     text = "\n".join(lines)
     (root / "report.md").write_text(text)
     return text
@@ -694,7 +771,8 @@ def main(argv=None):
     else:
         root.mkdir(parents=True, exist_ok=True)
         sched = dict(version=1, experiment="head_direct", seed=a.seed, repetitions=a.repetitions, model=a.model,
-                     timeout_seconds=a.timeout_seconds, switch={SWITCH_ENV: SWITCH_VALUE}, rows=plan(a.repetitions, a.seed, a.limit))
+                     timeout_seconds=a.timeout_seconds, switch={SWITCH_ENV: SWITCH_VALUE},
+                     prompt_suffix={arm: prompt_suffix(arm) for arm in ARMS}, rows=plan(a.repetitions, a.seed, a.limit))
         experiment.persist(root / "schedule.json", sched)
     rows = sched["rows"]
     if a.command == "run" and not a.dry_run:
@@ -708,7 +786,7 @@ def main(argv=None):
     if a.command == "schedule" or a.dry_run:
         for i, r in enumerate(rows):
             switch = f"{SWITCH_ENV}={SWITCH_VALUE} " if r["arm"] == "direct" else ""
-            cmd = " ".join(head_command(BY_ID[r["task"]], sched.get("model", a.model))[:6])
+            cmd = " ".join(head_command(BY_ID[r["task"]], sched.get("model", a.model), r["arm"])[:6])
             line = f"attempt-{i:04d} {r['task']:<12} rep={r['repetition']} arm={r['arm']}"
             print(line + (f"  <whitelisted env> ORCH_HEAD_GUARD=1 ORCH_AUTO_UPDATE=0 ORCH_AUTO_PRUNE=0 ORCH_AUTO_MEASURE=0 ORCH_HOME=<attempt>/orch-home {switch}{cmd} <prompt>" if a.dry_run else ""))
         print(f"{len(rows)} attempts · {root / 'schedule.json'}")
