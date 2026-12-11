@@ -70,9 +70,9 @@ class HeadDirect(unittest.TestCase):
             out = json.dumps({"type": "result", "session_id": "sid"}) if cmd[0] == "claude" else ""
             return subprocess.CompletedProcess(cmd, 0, out, "")
         with tempfile.TemporaryDirectory() as tmp:
-            hd.run_all(tmp, rows, runner=fake)
+            hd.run_all(tmp, rows, runner=fake, manifest_id="guarded")
             self.assertEqual(sum(c[0] == "claude" for c in calls), 2)
-            hd.run_all(tmp, rows, runner=fake)
+            hd.run_all(tmp, rows, runner=fake, manifest_id="guarded")
             self.assertEqual(sum(c[0] == "claude" for c in calls), 2)
             r = json.loads(Path(tmp, "attempt-0000", "result.json").read_text())
             self.assertIsNone(r["head"]["input_sum"])
@@ -155,7 +155,7 @@ class HeadDirect(unittest.TestCase):
                 raise subprocess.TimeoutExpired(cmd, 120)
             return subprocess.CompletedProcess(cmd, 1, "", "close failed")
         with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"HOME": tmp}):
-            hd.run_all(Path(tmp, "out"), rows, runner=fake)
+            hd.run_all(Path(tmp, "out"), rows, runner=fake, manifest_id="guarded")
             r = json.loads(Path(tmp, "out", "attempt-0000", "result.json").read_text())
             self.assertIn(["orch", "run", "end", "--run", "r1"], calls)
             self.assertEqual(r["status"], "cleanup_failed")
@@ -175,11 +175,11 @@ class HeadDirect(unittest.TestCase):
             return dict(**row, status="done")
         with tempfile.TemporaryDirectory() as tmp, patch.object(hd, "run_attempt", interrupting):
             with self.assertRaises(KeyboardInterrupt):
-                hd.run_all(tmp, rows)
+                hd.run_all(tmp, rows, manifest_id="guarded")
             self.assertFalse(Path(tmp, "attempt-0000", "result.json").exists())
             self.assertTrue(Path(tmp, "attempt-0000", "intent.json").exists())
             calls.clear()
-            hd.run_all(tmp, rows)
+            hd.run_all(tmp, rows, manifest_id="guarded")
             self.assertEqual(len(calls), 2)
             self.assertEqual(len(list(Path(tmp).glob("attempt-0000.stale-*"))), 1)
         self.assertIs(hd.run_attempt, real)
@@ -192,9 +192,9 @@ class HeadDirect(unittest.TestCase):
         b.chmod(0o755)
         return b
 
-    def _settings(self, home, binary):
-        s = Path(home, ".claude", "settings.json"); s.parent.mkdir(parents=True)
-        s.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Edit", "hooks": [
+    def _settings(self, home, binary, matcher="Edit", disabled=False):
+        s = Path(home, ".claude", "settings.json"); s.parent.mkdir(parents=True, exist_ok=True)
+        s.write_text(json.dumps({"disableAllHooks": disabled, "hooks": {"PreToolUse": [{"matcher": matcher, "hooks": [
             {"type": "command", "command": f"'{binary}' hook claude"}]}]}}))
 
     def test_preflight(self):
@@ -206,7 +206,7 @@ class HeadDirect(unittest.TestCase):
             self._settings(tmp, b)
             m = hd.preflight(str(b), base)
             self.assertTrue(m["switch_off"]["denied"]); self.assertFalse(m["switch_on"]["denied"])
-            self.assertEqual(m["orch"], str(b))
+            self.assertEqual(m["orch"], str(b.resolve()))
             with self.assertRaises(hd.PreflightError):  # settings point to another binary
                 hd.preflight("/usr/bin/true", base)
         with tempfile.TemporaryDirectory() as tmp:
@@ -214,6 +214,144 @@ class HeadDirect(unittest.TestCase):
             self._settings(tmp, b)
             with self.assertRaisesRegex(hd.PreflightError, "allow"):
                 hd.preflight(str(b), {"HOME": tmp, "PATH": "/usr/bin:/bin"})
+
+    def test_git_environment_cannot_redirect_fixture_commits(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other = Path(tmp, "other")
+            hd.make_workspace(other, hd.TASKS[0])
+            git = ["git", "-C", str(other)]
+            env = hd.child_env()
+            before = subprocess.check_output(git + ["rev-parse", "HEAD"], env=env)
+            binary = self._fake_orch(tmp)
+            self._settings(tmp, binary)
+            with patch.dict("os.environ", {"HOME": tmp, "GIT_DIR": str(other / ".git")}):
+                hd.preflight(str(binary))
+                fixture = Path(tmp, "fixture")
+                hd.make_workspace(fixture, hd.TASKS[0])
+                self.assertTrue((fixture / ".git").is_dir())
+            self.assertEqual(subprocess.check_output(git + ["rev-parse", "HEAD"], env=env), before)
+            identity = subprocess.run(git + ["config", "--local", "--get", "user.email"], env=env,
+                                      capture_output=True)
+            self.assertEqual(identity.returncode, 1)
+
+    def test_preflight_requires_enabled_edit_hook(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            binary = self._fake_orch(tmp)
+            env = {"HOME": tmp, "PATH": "/usr/bin:/bin"}
+            for matcher, disabled in (("Edit", True), ("Read", False)):
+                with self.subTest(matcher=matcher, disabled=disabled):
+                    self._settings(tmp, binary, matcher, disabled)
+                    with self.assertRaises(hd.PreflightError):
+                        hd.preflight(str(binary), env)
+            for matcher in ("Edit", "*", "", "^Edit$"):
+                with self.subTest(matcher=matcher):
+                    self._settings(tmp, binary, matcher)
+                    manifest = hd.preflight(str(binary), env)
+                    self.assertEqual(hd.preflight(str(binary), env)["id"], manifest["id"])
+            binary.write_text(binary.read_text() + "\n")
+            self.assertNotEqual(hd.preflight(str(binary), env)["id"], manifest["id"])
+
+    def test_legacy_and_mismatched_attempts_are_excluded_and_rerun(self):
+        rows = hd.plan(2, 1, 1)
+        self.assertEqual(hd.BY_ID[rows[0]["task"]]["cls"], "small")
+
+        def result(row):
+            return dict(row, status="done", cls="small", quality_passed=4, quality_total=4,
+                        head={"input_sum": 60 if row["arm"] == "direct" else 100})
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            hd.experiment.persist(root / "schedule.json", dict(rows=rows))
+            hd.experiment.persist(root / hd.CURRENT_PREFLIGHT, dict(id="current"))
+            for i, row in enumerate(rows):
+                attempt = root / f"attempt-{i:04d}"
+                attempt.mkdir()
+                previous = result(row)
+                if i >= 2:
+                    previous["manifest_id"] = "old"
+                hd.experiment.persist(attempt / "result.json", previous)
+            self.assertIn("attempts recorded 0/4", hd.render(root))
+            self.assertFalse(json.loads((root / "summary.json").read_text())["rule"]["adopt"])
+            with patch.object(hd, "run_attempt", side_effect=lambda _, row, *args: result(row)) as run:
+                hd.run_all(root, rows, manifest_id="current")
+                self.assertEqual(run.call_count, 4)
+            self.assertEqual(len(list(root.glob("attempt-*.stale-*"))), 4)
+            self.assertIn("attempts recorded 4/4", hd.render(root))
+            self.assertTrue(json.loads((root / "summary.json").read_text())["rule"]["adopt"])
+            self.assertTrue(all(row["manifest_id"] == "current" for row in json.loads((root / "rows.json").read_text())))
+
+    def test_incomplete_collection_or_hidden_suite_cannot_feed_decision(self):
+        rows = hd.plan(2, 1, 1)
+        for failure in ("collect_failed", "hidden_incomplete"):
+            with self.subTest(failure=failure), tempfile.TemporaryDirectory() as tmp:
+                def fake(cmd, **kw):
+                    home = Path(kw["env"]["ORCH_HOME"])
+                    ws = Path(kw["cwd"])
+                    session = ws.parent.name
+                    if cmd[0] == "claude":
+                        transcript = hd.transcript_path(ws, session, tmp, str(Path(tmp, "claude")))
+                        transcript.parent.mkdir(parents=True, exist_ok=True)
+                        transcript.write_text("{}")
+                        return subprocess.CompletedProcess(cmd, 0, json.dumps({"session_id": session}), "")
+                    self.assertEqual(cmd[1], "__measure-head")
+                    d = home / "measurements"
+                    d.mkdir()
+                    direct = hd.SWITCH_ENV in kw["env"]
+                    (d / "head_sessions.jsonl").write_text(json.dumps(dict(session=session, input_sum=60 if direct else 100)))
+                    return subprocess.CompletedProcess(cmd, 7 if failure == "collect_failed" else 0, "", "")
+
+                real_run = subprocess.run
+
+                def subprocess_stub(cmd, **kw):
+                    if cmd[0] != "git" and failure == "hidden_incomplete":
+                        raise subprocess.TimeoutExpired(cmd, hd.HIDDEN_TIMEOUT)
+                    return real_run(cmd, **kw)
+
+                root = Path(tmp, "out")
+                root.mkdir()
+                hd.experiment.persist(root / "schedule.json", dict(rows=rows))
+                hd.experiment.persist(root / hd.CURRENT_PREFLIGHT, dict(id="guarded"))
+                with patch.dict("os.environ", {"HOME": tmp, "CLAUDE_CONFIG_DIR": str(Path(tmp, "claude"))}), \
+                        patch.object(hd.subprocess, "run", side_effect=subprocess_stub):
+                    hd.run_all(root, rows, runner=fake, manifest_id="guarded")
+                hd.render(root)
+                results = json.loads((root / "rows.json").read_text())
+                self.assertEqual([r["status"] for r in results], [failure] * 4)
+                if failure == "collect_failed":
+                    self.assertTrue(all(r["measure"]["exit_code"] == 7 and r["head"]["input_sum"] is None for r in results))
+                else:
+                    self.assertTrue(all(r["quality_passed"] is None for r in results))
+                summary = json.loads((root / "summary.json").read_text())
+                self.assertEqual(summary["groups"], {})
+                self.assertEqual(summary["complete_pairs"], 0)
+                self.assertFalse(summary["rule"]["adopt"])
+
+    def test_hidden_wrong_test_count_is_incomplete(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(hd.subprocess, "run") as run:
+            run.return_value = subprocess.CompletedProcess([], 0, "", "Ran 1 test in 0.001s\n\nOK")
+            self.assertEqual(hd.run_hidden(hd.TASKS[0], tmp, tmp), (None, hd.case_count(hd.TASKS[0])))
+
+    def test_claude_interrupt_cleans_every_run_and_leaves_no_result(self):
+        calls = []
+
+        def fake(cmd, **kw):
+            home = Path(kw["env"]["ORCH_HOME"])
+            if cmd[0] == "claude":
+                for name in ("r1", "r2"):
+                    (home / "runs" / name).mkdir(parents=True)
+                raise KeyboardInterrupt
+            self.assertEqual(cmd[1:4], ["run", "end", "--run"])
+            calls.append(cmd[4])
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises(KeyboardInterrupt):
+                hd.run_all(tmp, hd.plan(1, 1, 1), runner=fake, manifest_id="guarded")
+            attempt = Path(tmp, "attempt-0000")
+            self.assertEqual(calls, ["r1", "r2"])
+            self.assertEqual(json.loads((attempt / "cleanup.json").read_text()),
+                             [dict(run=name, exit_code=0, stderr="") for name in calls])
+            self.assertFalse((attempt / "result.json").exists())
 
     def test_dry_run_never_calls_models(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=AssertionError("model")), \
