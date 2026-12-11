@@ -52,7 +52,7 @@ func uninstall(repo string, apply bool) (*installReport, error) {
 			bins = append(bins, manifest.Bin)
 		}
 		for _, bin := range bins {
-			for _, cli := range []string{"claude", "claude-prompt", "claude-stop", "codex", "codex-prompt", "agy"} {
+			for _, cli := range []string{"claude", "claude-prompt", "claude-stop", "codex", "codex-prompt", "codex-stop", "agy"} {
 				if c == hookCommand(bin, cli) {
 					return true
 				}

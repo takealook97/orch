@@ -133,7 +133,7 @@ func writeJSONFile(path string, m map[string]any) error {
 	return atomicStateWrite(path, append(data, '\n'))
 }
 
-var ownHook = regexp.MustCompile(`/orch' hook (claude|claude-prompt|claude-stop|codex|codex-prompt|agy)$`)
+var ownHook = regexp.MustCompile(`/orch' hook (claude|claude-prompt|claude-stop|codex|codex-prompt|codex-stop|agy)$`)
 
 func hookCommand(bin, cli string) string { return fmt.Sprintf("'%s' hook %s", bin, cli) }
 
@@ -337,6 +337,7 @@ func install(repo string, dry bool) (*installReport, error) {
 		}
 		added := ensureGroupedHook(hooks, "", hookCommand(bin, "codex"), owners("codex")...)
 		ensurePromptHook(hooks, hookCommand(bin, "codex-prompt"), owners("codex-prompt")...)
+		ensureEventHook(hooks, "Stop", hookCommand(bin, "codex-stop"), owners("codex-stop")...)
 		s["hooks"] = hooks
 		before, _ := os.ReadFile(codexHooks())
 		changed, err := writeHooks(codexHooks(), before, s)
@@ -344,6 +345,9 @@ func install(repo string, dry bool) (*installReport, error) {
 			return nil, err
 		}
 		rep.add("Codex hook %s: %s", hookState(added, changed), codexHooks())
+		if changed {
+			rep.add("Codex: trust new or changed orch hooks (including codex-stop) once on /hooks")
+		}
 	} else {
 		return nil, err
 	}
