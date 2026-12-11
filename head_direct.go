@@ -23,7 +23,7 @@ func headDirectEditAllowed(in hookInput) bool {
 	switch tool := in.tool(); {
 	case tool == "Edit" || tool == "MultiEdit":
 		path, changed, ok = directClaudeEdit(in, tool == "MultiEdit")
-	case goalPatchTool.MatchString(tool) || goalShellPatch.MatchString(in.commandText()):
+	case goalPatchTool.MatchString(tool) || directShellPatchOnly(in.commandText()):
 		path, changed, ok = directPatchEdit(in.commandText())
 	}
 	if !ok || changed > limit {
@@ -92,28 +92,42 @@ func directPatchEdit(text string) (string, int, bool) {
 	return strings.TrimSpace(updates[0][1]), changed, true
 }
 
+// directShellPatchOnly accepts a shell command only when it is a single
+// apply_patch heredoc invocation and nothing else.
+func directShellPatchOnly(cmd string) bool {
+	if !goalShellPatch.MatchString(cmd) {
+		return false
+	}
+	cmd = strings.TrimSpace(cmd)
+	return stripPatchHeredocs(cmd+"\n") != cmd+"\n" && strings.TrimSpace(stripPatchHeredocs(cmd+"\n")) == "apply_patch"
+}
+
 // directEditTarget requires an existing regular file (not a symlink) inside the
-// git work tree that contains cwd.
+// git work tree that contains cwd. The path is resolved without lexical cleaning,
+// so a symlinked parent followed by ".." cannot hide an escape.
 func directEditTarget(cwd, path string) bool {
 	if cwd == "" || path == "" {
 		return false
 	}
 	if !filepath.IsAbs(path) {
-		path = filepath.Join(cwd, path)
+		path = cwd + "/" + path
 	}
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() {
+		return false
+	}
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		return false
+	}
+	if rinfo, err := os.Lstat(resolved); err != nil || !rinfo.Mode().IsRegular() {
 		return false
 	}
 	top := gitWorkTree(cwd)
 	if top == "" {
 		return false
 	}
-	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
-	if err != nil {
-		return false
-	}
-	rel, err := filepath.Rel(top, dir)
+	rel, err := filepath.Rel(top, resolved)
 	return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
@@ -123,7 +137,7 @@ func gitWorkTree(cwd string) string {
 		return ""
 	}
 	for {
-		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+		if validGitMarker(filepath.Join(dir, ".git")) {
 			return dir
 		}
 		parent := filepath.Dir(dir)
@@ -132,4 +146,32 @@ func gitWorkTree(cwd string) string {
 		}
 		dir = parent
 	}
+}
+
+// validGitMarker accepts a .git directory holding HEAD, or a .git file whose
+// first line is "gitdir: <existing directory>".
+func validGitMarker(path string) bool {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	if info.IsDir() {
+		_, err := os.Stat(filepath.Join(path, "HEAD"))
+		return err == nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return false
+	}
+	first, _, _ := strings.Cut(string(data), "\n")
+	target, ok := strings.CutPrefix(strings.TrimRight(first, "\r"), "gitdir: ")
+	if !ok || strings.TrimSpace(target) == "" {
+		return false
+	}
+	target = strings.TrimSpace(target)
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(filepath.Dir(path), target)
+	}
+	gi, err := os.Stat(target)
+	return err == nil && gi.IsDir()
 }

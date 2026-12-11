@@ -99,3 +99,153 @@ func TestLineCount(t *testing.T) {
 		}
 	}
 }
+
+func directDenied(t *testing.T, in hookInput) bool {
+	t.Helper()
+	return strings.HasPrefix(headExecutionReason(in), "Head execution is delegated")
+}
+
+func directSwitchOn(t *testing.T) {
+	t.Helper()
+	t.Setenv("ORCH_HOME", t.TempDir())
+	t.Setenv("ORCH_RUN", "")
+	t.Setenv("ORCH_HEAD_GUARD", "1")
+	t.Setenv("ORCH_HEAD_DIRECT_MAX_LINES", "20")
+}
+
+func TestHeadDirectPathEscapeViaSymlinkParent(t *testing.T) {
+	directSwitchOn(t)
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	outer := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(outer, "deep"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range []string{filepath.Join(outer, "b.go"), filepath.Join(repo, "b.go")} {
+		if err := os.WriteFile(f, []byte("package b\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(filepath.Join(outer, "deep"), filepath.Join(repo, "sub")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(repo, "pkg", "inner"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "pkg", "inner", "c.go"), []byte("package c\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	edit := func(path string) hookInput {
+		return directHook("Edit", repo, map[string]any{"file_path": path, "old_string": "a\n", "new_string": "b\n"})
+	}
+	if !directDenied(t, edit(repo+"/sub/../b.go")) {
+		t.Error("absolute symlink-parent escape must be denied")
+	}
+	if !directDenied(t, edit("sub/../b.go")) {
+		t.Error("relative symlink-parent escape must be denied")
+	}
+	if directDenied(t, edit("pkg/inner/c.go")) {
+		t.Error("nested file inside the work tree must be allowed")
+	}
+}
+
+func TestHeadDirectShellPatchForm(t *testing.T) {
+	directSwitchOn(t)
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	if err := os.WriteFile(filepath.Join(repo, "a.go"), []byte("package a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	body := "*** Begin Patch\n*** Update File: a.go\n@@\n-a\n+b\n*** End Patch\n"
+	heredoc := "apply_patch <<'EOF'\n" + body + "EOF"
+	cases := []struct {
+		name, cmd string
+		denied    bool
+	}{
+		{"pure heredoc allowed", heredoc, false},
+		{"pure heredoc with trailing newline", heredoc + "\n", false},
+		{"followed by command", heredoc + "\nrm a.go", true},
+		{"semicolon on opener line", "apply_patch <<'EOF'; echo hi\n" + body + "EOF", true},
+		{"semicolon after terminator", heredoc + "\n; echo hi", true},
+		{"piped into apply_patch", "cat <<EOF | apply_patch\n" + body + "EOF", true},
+		{"prefixed command", "echo hi && " + heredoc, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			in := directHook("Bash", repo, map[string]any{"command": tc.cmd})
+			if got := directDenied(t, in); got != tc.denied {
+				t.Fatalf("denied=%v want %v (reason %q)", got, tc.denied, headExecutionReason(in))
+			}
+		})
+	}
+	t.Run("switch off denies", func(t *testing.T) {
+		t.Setenv("ORCH_HEAD_DIRECT_MAX_LINES", "")
+		if !directDenied(t, directHook("Bash", repo, map[string]any{"command": heredoc})) {
+			t.Fatal("want denied when switch is off")
+		}
+	})
+}
+
+func TestHeadDirectGitMarker(t *testing.T) {
+	directSwitchOn(t)
+	edit := func(dir string) hookInput {
+		return directHook("Edit", dir, map[string]any{"file_path": "a.go", "old_string": "a\n", "new_string": "b\n"})
+	}
+	newDir := func() string {
+		dir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	t.Run("empty .git file denied", func(t *testing.T) {
+		dir := newDir()
+		if err := os.WriteFile(filepath.Join(dir, ".git"), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !directDenied(t, edit(dir)) {
+			t.Fatal("want denied")
+		}
+	})
+	t.Run("empty .git directory denied", func(t *testing.T) {
+		dir := newDir()
+		if err := os.Mkdir(filepath.Join(dir, ".git"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if !directDenied(t, edit(dir)) {
+			t.Fatal("want denied")
+		}
+	})
+	t.Run("linked worktree .git file allowed", func(t *testing.T) {
+		dir := newDir()
+		gitdir := t.TempDir()
+		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+gitdir+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if directDenied(t, edit(dir)) {
+			t.Fatal("want allowed")
+		}
+	})
+	t.Run("dangling gitdir denied", func(t *testing.T) {
+		dir := newDir()
+		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+filepath.Join(dir, "missing")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if !directDenied(t, edit(dir)) {
+			t.Fatal("want denied")
+		}
+	})
+	t.Run("normal repo allowed", func(t *testing.T) {
+		dir := newDir()
+		if out, err := exec.Command("git", "init", "-q", dir).CombinedOutput(); err != nil {
+			t.Fatalf("git init: %v %s", err, out)
+		}
+		if directDenied(t, edit(dir)) {
+			t.Fatal("want allowed")
+		}
+	})
+}
