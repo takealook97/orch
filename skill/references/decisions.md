@@ -248,3 +248,9 @@ Reason: over the preceding seven days, Sol medium and Opus medium accounted for 
 ## D29. Risk-based review, partial meaning, preflight, shorter constitution (2026-12-11)
 
 Critical review is required by risk: auth/permissions/secrets, data/migration/schema, public interface change, diff over 200 lines, deploy path. It is optional for docs-only, tests-only, and small `orch do` changes that passed their `--test` and scope check. The author-cannot-verify and different-family rules stay. `partial` means acceptance not met; met acceptance with follow-up notes is `done`. Blocked or partial integrate and deploy results carry `stop_cause` (gate|decision|env|ci|tool), and contracts for them carry a preflight list (dependencies, pre-push CI limit, free disk, commit author condition, push/deploy authority). The standing constitution block was shortened; the removed detail lives in SKILL.md and advanced.md. The small-edit switch `ORCH_HEAD_DIRECT_MAX_LINES` is an experiment, off by default, pending measurement.
+
+## D30. ORCH_HEAD_DIRECT_MAX_LINES stays opt-in (default off) (2026-12-11)
+
+The `head_direct` A/B used Fable Heads for 6 tasks x 2 arms x 3 repetitions (36 attempts; `eval/out/head_direct-20261211-r3`; harness `ca31bcb`). The direct arm used direct edits in 12/12 small attempts. Across 12 matched pairs of small tasks, median Head inclusive input fell 9% (455,654 -> 415,858), below the pre-set 30% threshold; worker tokens fell to zero and median duration fell from 43s to 25s. Hidden-test pass rate was 1.00 in every arm. Investigate tasks showed no Head saving (+1%).
+
+The pre-set rule gives `adopt=false`: the Head rule, including tiny edits, stands. The switch remains opt-in for operators who value time and worker tokens over the rule. An earlier run was invalid because the direct arm was never told the rule and made 0 edits. Head input varies about +/-20% between identical attempts, so 2 repetitions were too few.
