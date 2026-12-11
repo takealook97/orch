@@ -19,6 +19,7 @@ import shutil
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
 from pathlib import Path
 
@@ -232,27 +233,105 @@ def escape_project(cwd):
     return re.sub(r"[/.]", "-", str(cwd))
 
 
-def transcript_path(cwd, session, home=None):
-    base = Path(home or Path.home(), ".claude", "projects")
-    path = base / escape_project(os.path.realpath(cwd)) / f"{session}.jsonl"
-    if path.exists():
-        return path
-    # Fall back to a unique match if Claude Code's escape differs from ours.
-    matches = list(base.glob(f"*/{session}.jsonl"))
-    return matches[0] if len(matches) == 1 else path
+def transcript_path(cwd, session, home=None, config_dir=None):
+    """CLAUDE_CONFIG_DIR/projects first when set, then HOME/.claude/projects."""
+    bases = ([Path(config_dir, "projects")] if config_dir else []) + [Path(home or Path.home(), ".claude", "projects")]
+    name = escape_project(os.path.realpath(cwd))
+    for base in bases:
+        path = base / name / f"{session}.jsonl"
+        if path.exists():
+            return path
+    for base in bases:  # Fall back to a unique match if Claude Code's escape differs from ours.
+        matches = list(base.glob(f"*/{session}.jsonl"))
+        if len(matches) == 1:
+            return matches[0]
+    return bases[0] / name / f"{session}.jsonl"
 
 
 def head_command(task, model=MODEL):
     return ["claude", "-p", "--model", model, "--output-format", "json", task["prompt"] + HEAD_SUFFIX]
 
 
+# Only these caller variables reach the child. Everything else (ORCH_ROLE, ORCH_RUN, ORCH_WORKER, other ORCH_*,
+# HERDR_*, HC_TERMINAL_ID, ORCH_MUX) is dropped so the child is a clean headless Head outside any pane.
+ENV_WHITELIST = ("HOME", "PATH", "USER", "LOGNAME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "SHELL", "TERM",
+                 "CLAUDE_CONFIG_DIR", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+                 "CLAUDE_CODE_OAUTH_TOKEN", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS")
+# Background update, prune and Stop-hook measurement would touch the operator's install or race the explicit
+# collection; update_trigger.go, prune.go and head_measure.go honor these.
+HARNESS_ENV = dict(ORCH_HEAD_GUARD="1", ORCH_AUTO_UPDATE="0", ORCH_AUTO_PRUNE="0", ORCH_AUTO_MEASURE="0")
+
+
 def attempt_env(arm, orch_home, base=None):
-    env = dict(base if base is not None else os.environ)
-    env.pop(SWITCH_ENV, None)
+    base = base if base is not None else os.environ
+    env = {k: base[k] for k in ENV_WHITELIST if k in base}
+    env.update(HARNESS_ENV, ORCH_HOME=str(orch_home))
     if arm == "direct":
         env[SWITCH_ENV] = SWITCH_VALUE
-    env.update(ORCH_HEAD_GUARD="1", ORCH_HOME=str(orch_home))
     return env
+
+
+class PreflightError(RuntimeError):
+    pass
+
+
+HOOK_CMD = re.compile(r"""^\s*'?([^']+?)'?\s+hook\s+claude\s*$""")
+
+
+def claude_settings_path(env):
+    root = env.get("CLAUDE_CONFIG_DIR") or Path(env.get("HOME") or Path.home(), ".claude")
+    return Path(root, "settings.json")
+
+
+def hook_binaries(settings):
+    """Binaries of PreToolUse commands of the form '<bin>' hook claude."""
+    out = []
+    for group in ((settings.get("hooks") or {}).get("PreToolUse") or []):
+        for h in (group.get("hooks") or []) if isinstance(group, dict) else []:
+            m = HOOK_CMD.match(str(h.get("command", ""))) if isinstance(h, dict) else None
+            if m:
+                out.append(m.group(1))
+    return out
+
+
+def _hook_decision(binary, repo, env, runner):
+    payload = dict(session_id="head-direct-preflight", cwd=str(repo), tool_name="Edit",
+                   tool_input=dict(file_path=str(repo / "f.txt"), old_string="a", new_string="b"))
+    res = runner([binary, "hook", "claude"], cwd=repo, env=env, input=json.dumps(payload),
+                 capture_output=True, text=True, timeout=60)
+    denied = '"deny"' in (res.stdout or "")
+    return dict(exit_code=res.returncode, denied=denied, stdout=(res.stdout or "")[:500])
+
+
+def preflight(orch, base=None, runner=subprocess.run):
+    """Prove the hook Claude will load is the tested orch and that it honors the switch; raise otherwise."""
+    env0 = attempt_env("delegate", "/nonexistent", base)
+    resolved = orch if os.path.isabs(orch) else shutil.which(orch, path=env0.get("PATH"))
+    if not resolved:
+        raise PreflightError(f"orch binary not found: {orch}")
+    settings_path = claude_settings_path(env0)
+    try:
+        settings = json.loads(settings_path.read_text())
+    except (OSError, ValueError) as e:
+        raise PreflightError(f"cannot read Claude settings {settings_path}: {e}") from e
+    bins = hook_binaries(settings if isinstance(settings, dict) else {})
+    if not any(os.path.realpath(b) == os.path.realpath(resolved) for b in bins):
+        raise PreflightError(f"no PreToolUse '<orch>' hook claude for {resolved} in {settings_path} (found {bins})")
+    with tempfile.TemporaryDirectory() as tmp:
+        repo = Path(tmp, "repo")
+        repo.mkdir()
+        (repo / "f.txt").write_text("a\nb\nc\n")
+        for args in (["init", "-q"], ["-c", "user.email=e@x", "-c", "user.name=e", "add", "-A"],
+                     ["-c", "user.email=e@x", "-c", "user.name=e", "commit", "-q", "-m", "f"]):
+            subprocess.run(["git", "-C", str(repo), *args], check=True, capture_output=True)
+        off = _hook_decision(resolved, repo, attempt_env("delegate", Path(tmp, "home"), base), runner)
+        on = _hook_decision(resolved, repo, attempt_env("direct", Path(tmp, "home"), base), runner)
+    manifest = dict(orch=resolved, settings=str(settings_path), hook_binaries=bins, switch_off=off, switch_on=on)
+    if not off["denied"]:
+        raise PreflightError(f"guard did not deny a small Edit with the switch off: {off}")
+    if on["denied"] or on["exit_code"] != 0:
+        raise PreflightError(f"guard did not allow a small Edit with {SWITCH_ENV}={SWITCH_VALUE}: {on}")
+    return manifest
 
 
 def parse_claude_json(stdout):
@@ -281,22 +360,31 @@ def read_head_row(orch_home, session):
     return row
 
 
+USAGE_FIELDS = (("input", "input_tokens"), ("output", "output_tokens"), ("cached_input", "cached_input_tokens"))
+
+
+def _count(value):
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
 def worker_usage(orch_home):
-    """Sum usage over worker task.json files; None when no file reports usage."""
-    total, seen = {"input": 0, "output": 0, "cached_input": 0}, 0
+    """Per dimension, the sum over worker tasks only when every task reports it; otherwise null.
+    None when the attempt has no worker task at all."""
+    usages = []
     for p in sorted(Path(orch_home, "runs").glob("*/tasks/*/task.json")):
         try:
             usage = json.loads(p.read_text()).get("usage")
         except (OSError, ValueError, AttributeError):
-            continue
-        if not isinstance(usage, dict):
-            continue
-        seen += 1
-        for key, field in (("input", "input_tokens"), ("output", "output_tokens"), ("cached_input", "cached_input_tokens")):
-            value = usage.get(field)
-            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
-                total[key] += value
-    return dict(total, tasks_with_usage=seen) if seen else None
+            usage = None
+        usages.append(usage if isinstance(usage, dict) else {})
+    if not usages:
+        return None
+    out, missing = {}, {}
+    for key, field in USAGE_FIELDS:
+        lacking = sum(not _count(u.get(field)) for u in usages)
+        missing[key] = lacking
+        out[key] = None if lacking else sum(u[field] for u in usages)
+    return dict(out, tasks=len(usages), workers_missing_usage=missing)
 
 
 HEAD_FIELDS = ("input_sum", "output_sum", "requests", "max_context", "last_context", "delegations", "waits",
@@ -323,22 +411,42 @@ def run_attempt(attempt, row, timeout=DEFAULT_TIMEOUT, orch="orch", model=MODEL,
     experiment.persist(attempt / "session.json", dict(cmd=cmd, exit_code=exit_code, stdout=stdout, stderr=stderr,
                                                       started_unix=started_unix, ended_unix=time.time()))
     session = parse_claude_json(stdout).get("session_id")
-    transcript = transcript_path(ws, session) if session else None
-    head, measure = None, None
-    if session and transcript and transcript.exists():
-        m = runner([orch, "__measure-head", "--session", session, "--session-file", str(transcript)],
-                   env=env, capture_output=True, text=True, timeout=120)
-        measure = dict(exit_code=m.returncode, stderr=m.stderr)
-        head = read_head_row(orch_home, session)
-    # Close any run the Head left open inside its private ORCH_HOME.
-    for run_dir in sorted(Path(orch_home, "runs").glob("*")):
-        if run_dir.is_dir():
-            runner([orch, "run", "end", "--run", run_dir.name], env=env, capture_output=True, text=True, timeout=120)
+    transcript = transcript_path(ws, session, env.get("HOME"), env.get("CLAUDE_CONFIG_DIR")) if session else None
+    head, measure, cleanup = None, None, []
+    try:
+        if session and transcript and transcript.exists():
+            try:
+                m = runner([orch, "__measure-head", "--session", session, "--session-file", str(transcript)],
+                           env=env, capture_output=True, text=True, timeout=120)
+                measure = dict(exit_code=m.returncode, stderr=m.stderr)
+                head = read_head_row(orch_home, session)
+            except (subprocess.TimeoutExpired, OSError) as e:
+                measure = dict(error_type=type(e).__name__, error=str(e)[:500])
+    finally:
+        cleanup = end_runs(orch, orch_home, env, runner)
+        experiment.persist(attempt / "cleanup.json", cleanup)
+    if any(c.get("exit_code") != 0 for c in cleanup):
+        status = "cleanup_failed"
     passed, total = run_hidden(task, ws, attempt / "hidden")
     return dict(**row, cls=task["cls"], status=status, exit_code=exit_code, wall_ms=wall_ms, session=session,
-                transcript=str(transcript) if transcript else None, measure=measure, head_row_found=head is not None,
+                transcript=str(transcript) if transcript else None, measure=measure, cleanup=cleanup,
+                head_row_found=head is not None,
                 head={k: (head or {}).get(k) for k in HEAD_FIELDS}, worker=worker_usage(orch_home),
                 quality_passed=passed, quality_total=total)
+
+
+def end_runs(orch, orch_home, env, runner):
+    """Close every run the Head left open in its private ORCH_HOME; one outcome per run, errors included."""
+    out = []
+    for run_dir in sorted(Path(orch_home, "runs").glob("*")):
+        if not run_dir.is_dir():
+            continue
+        try:
+            r = runner([orch, "run", "end", "--run", run_dir.name], env=env, capture_output=True, text=True, timeout=120)
+            out.append(dict(run=run_dir.name, exit_code=r.returncode, stderr=(r.stderr or "")[:500]))
+        except (subprocess.TimeoutExpired, OSError) as e:
+            out.append(dict(run=run_dir.name, exit_code=None, error_type=type(e).__name__, error=str(e)[:500]))
+    return out
 
 
 def plan(reps=DEFAULT_REPS, seed=1, limit=None):
@@ -360,14 +468,14 @@ def run_all(root, rows, timeout=DEFAULT_TIMEOUT, orch="orch", model=MODEL, runne
         start = time.monotonic()
         try:
             result = run_attempt(attempt, row, timeout, orch, model, runner)
-        except BaseException as e:  # noqa: BLE001
-            result = dict(**row, cls=BY_ID[row["task"]]["cls"], status="interrupted" if isinstance(e, KeyboardInterrupt) else "failed",
+        except (KeyboardInterrupt, SystemExit):
+            raise  # No result.json: intent.json stays, so a resume renames this attempt and reruns it.
+        except Exception as e:  # noqa: BLE001
+            result = dict(**row, cls=BY_ID[row["task"]]["cls"], status="failed",
                           error_type=type(e).__name__, error=str(e)[:500], wall_ms=round((time.monotonic() - start) * 1000),
                           head={k: None for k in HEAD_FIELDS}, worker=None, quality_passed=0,
                           quality_total=case_count(BY_ID[row["task"]]))
             experiment.persist(attempt / "result.json", result)
-            if isinstance(e, (KeyboardInterrupt, SystemExit)):
-                raise
             continue
         experiment.persist(attempt / "result.json", result)
 
@@ -419,21 +527,40 @@ def summarize(rows, scheduled):
                 rule=decision(rows))
 
 
+MIN_PAIRS = 2
+
+
+def _valid(r):
+    v = METRICS["head_input_sum"](r)
+    return r.get("status") == "done" and isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def matched_small_pairs(rows):
+    """Small-task (task, repetition) pairs where both arms finished (status done) with a measured Head input."""
+    pairs = {}
+    for r in rows:
+        if r.get("cls") == "small":
+            pairs.setdefault((r["task"], r["repetition"]), {})[r["arm"]] = r
+    return [p for _, p in sorted(pairs.items()) if set(p) == set(ARMS) and all(_valid(p[a]) for a in ARMS)]
+
+
 def decision(rows, threshold=SAVING_THRESHOLD):
-    """Plan 2c: switch on reduces Head inclusive input on small tasks by >= threshold with equal quality."""
-    small = [r for r in rows if r["cls"] == "small"]
-    med = {arm: _median(METRICS["head_input_sum"](r) for r in small if r["arm"] == arm) for arm in ARMS}
-    q = {arm: (sum(r["quality_passed"] for r in small if r["arm"] == arm),
-               sum(r["quality_total"] for r in small if r["arm"] == arm)) for arm in ARMS}
-    equal = all(q[a][1] for a in ARMS) and q["direct"][0] * q["delegate"][1] >= q["delegate"][0] * q["direct"][1]
-    if med["direct"] is None or not med["delegate"]:
-        return dict(reduction=None, quality_equal=equal, adopt=False,
-                    text=f"rule: insufficient Head measurements on small tasks (threshold {threshold:.0%}), "
-                         f"quality equal: {'yes' if equal else 'no'}")
+    """Plan 2c on matched pairs only: switch on reduces Head inclusive input on small tasks by >= threshold
+    with equal quality. Failed, cleanup_failed or unmeasured attempts never count."""
+    pairs = matched_small_pairs(rows)
+    n = len(pairs)
+    q = {a: (sum(p[a]["quality_passed"] for p in pairs), sum(p[a]["quality_total"] for p in pairs)) for a in ARMS}
+    equal = n >= MIN_PAIRS and all(q[a][1] for a in ARMS) and \
+        q["direct"][0] * q["delegate"][1] >= q["delegate"][0] * q["direct"][1]
+    med = {a: _median(METRICS["head_input_sum"](p[a]) for p in pairs) for a in ARMS}
+    if n < MIN_PAIRS or not med["delegate"]:
+        return dict(reduction=None, quality_equal=equal, adopt=False, n_pairs=n,
+                    text=f"rule: insufficient data: {n} matched small-task pairs (need {MIN_PAIRS}, "
+                         f"threshold {threshold:.0%}), adopt: no")
     reduction = 1 - med["direct"] / med["delegate"]
-    return dict(reduction=reduction, quality_equal=equal, adopt=reduction >= threshold and equal,
-                text=f"rule: direct reduces Head input on small tasks by {reduction:.0%} (threshold {threshold:.0%}), "
-                     f"quality equal: {'yes' if equal else 'no'}")
+    return dict(reduction=reduction, quality_equal=equal, adopt=reduction >= threshold and equal, n_pairs=n,
+                text=f"rule: direct reduces Head input on small tasks by {reduction:.0%} over {n} matched pairs "
+                     f"(threshold {threshold:.0%}), quality equal: {'yes' if equal else 'no'}")
 
 
 def render(root):
@@ -489,12 +616,19 @@ def main(argv=None):
                      timeout_seconds=a.timeout_seconds, switch={SWITCH_ENV: SWITCH_VALUE}, rows=plan(a.repetitions, a.seed, a.limit))
         experiment.persist(root / "schedule.json", sched)
     rows = sched["rows"]
+    if a.command == "run" and not a.dry_run:
+        try:
+            manifest = preflight(a.orch)
+        except PreflightError as e:
+            print(f"preflight failed, nothing run: {e}", file=sys.stderr)
+            return 2
+        experiment.persist(root / ("preflight-%d.json" % time.time_ns()), manifest)
     if a.command == "schedule" or a.dry_run:
         for i, r in enumerate(rows):
             switch = f"{SWITCH_ENV}={SWITCH_VALUE} " if r["arm"] == "direct" else ""
             cmd = " ".join(head_command(BY_ID[r["task"]], sched.get("model", a.model))[:6])
             line = f"attempt-{i:04d} {r['task']:<12} rep={r['repetition']} arm={r['arm']}"
-            print(line + (f"  ORCH_HEAD_GUARD=1 ORCH_HOME=<attempt>/orch-home {switch}{cmd} <prompt>" if a.dry_run else ""))
+            print(line + (f"  <whitelisted env> ORCH_HEAD_GUARD=1 ORCH_AUTO_UPDATE=0 ORCH_AUTO_PRUNE=0 ORCH_AUTO_MEASURE=0 ORCH_HOME=<attempt>/orch-home {switch}{cmd} <prompt>" if a.dry_run else ""))
         print(f"{len(rows)} attempts · {root / 'schedule.json'}")
         return 0
     run_all(root, rows, sched.get("timeout_seconds", a.timeout_seconds), a.orch, sched.get("model", a.model))

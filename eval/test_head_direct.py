@@ -82,11 +82,138 @@ class HeadDirect(unittest.TestCase):
             self.assertIn("insufficient", hd.render(tmp))
 
     def test_decision_rule(self):
-        mk = lambda arm, inp, q: dict(task="t", repetition=0, arm=arm, cls="small", head={"input_sum": inp},
-                                      worker=None, wall_ms=1, quality_passed=q, quality_total=4)
-        d = hd.decision([mk("direct", 60, 4), mk("delegate", 100, 4)])
-        self.assertTrue(d["adopt"]); self.assertIn("40%", d["text"])
-        self.assertFalse(hd.decision([mk("direct", 60, 3), mk("delegate", 100, 4)])["adopt"])
+        def mk(arm, inp, q, task="t", status="done"):
+            return dict(task=task, repetition=0, arm=arm, cls="small", status=status, head={"input_sum": inp},
+                        worker=None, wall_ms=1, quality_passed=q, quality_total=4)
+        two = lambda d1, g1, d2, g2: [mk("direct", d1[0], d1[1], "a"), mk("delegate", g1[0], g1[1], "a"),
+                                      mk("direct", d2[0], d2[1], "b"), mk("delegate", g2[0], g2[1], "b")]
+        d = hd.decision(two((60, 4), (100, 4), (60, 4), (100, 4)))
+        self.assertTrue(d["adopt"]); self.assertIn("40%", d["text"]); self.assertEqual(d["n_pairs"], 2)
+        self.assertFalse(hd.decision(two((60, 3), (100, 4), (60, 4), (100, 4)))["adopt"])
+        one = hd.decision([mk("direct", 60, 4), mk("delegate", 100, 4)])
+        self.assertFalse(one["adopt"]); self.assertIn("insufficient data", one["text"])
+        # Finding repro 1: disjoint measurements (5, null) and (null, 100) never pair.
+        dis = hd.decision(two((5, 4), (None, 4), (None, 4), (100, 4)))
+        self.assertFalse(dis["adopt"]); self.assertEqual(dis["n_pairs"], 0); self.assertIsNone(dis["reduction"])
+        # Finding repro 2: failed attempts count neither for input nor quality.
+        failed = [mk("direct", 60, 0, t, "failed") for t in "ab"] + [mk("delegate", 100, 0, t, "failed") for t in "ab"]
+        f = hd.decision(failed)
+        self.assertFalse(f["adopt"]); self.assertFalse(f["quality_equal"]); self.assertEqual(f["n_pairs"], 0)
+        cf = two((60, 4), (100, 4), (60, 4), (100, 4)); cf[0]["status"] = "cleanup_failed"
+        self.assertFalse(hd.decision(cf)["adopt"])
+
+    def test_attempt_env_whitelist(self):
+        base = {"ORCH_ROLE": "worker", "ORCH_RUN": "foreign", "ORCH_WORKER": "evalx", "HC_TERMINAL_ID": "host-pane",
+                "HERDR_ENV": "1", "HERDR_PANE_ID": "p", "ORCH_MUX": "herdr", "ORCH_AUTO_UPDATE": "1",
+                hd.SWITCH_ENV: "5", "HOME": "/h", "PATH": "/bin", "CLAUDE_CONFIG_DIR": "/c"}
+        for arm in hd.ARMS:
+            env = hd.attempt_env(arm, "/private", base)
+            for k in ("ORCH_ROLE", "ORCH_RUN", "ORCH_WORKER", "HC_TERMINAL_ID", "HERDR_ENV", "HERDR_PANE_ID", "ORCH_MUX"):
+                self.assertNotIn(k, env)
+            self.assertEqual((env["HOME"], env["PATH"], env["CLAUDE_CONFIG_DIR"]), ("/h", "/bin", "/c"))
+            for k in ("ORCH_AUTO_UPDATE", "ORCH_AUTO_PRUNE", "ORCH_AUTO_MEASURE"):
+                self.assertEqual(env[k], "0")
+            self.assertEqual(env["ORCH_HEAD_GUARD"], "1"); self.assertEqual(env["ORCH_HOME"], "/private")
+            self.assertEqual(env.get(hd.SWITCH_ENV), "20" if arm == "direct" else None)
+
+    def test_transcript_prefers_config_dir(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as cfg, \
+                tempfile.TemporaryDirectory() as ws:
+            d = Path(cfg, "projects", hd.escape_project(Path(ws).resolve())); d.mkdir(parents=True)
+            (d / "sid.jsonl").write_text("{}")
+            self.assertEqual(hd.transcript_path(ws, "sid", home, cfg), d / "sid.jsonl")
+            odd = Path(cfg, "projects", "other-escape"); odd.mkdir()
+            (odd / "sid2.jsonl").write_text("{}")
+            self.assertEqual(hd.transcript_path(ws, "sid2", home, cfg), odd / "sid2.jsonl")
+
+    def test_worker_usage_partial_is_null(self):
+        with tempfile.TemporaryDirectory() as home:
+            def task(name, body):
+                t = Path(home, "runs", "r1", "tasks", name); t.mkdir(parents=True)
+                (t / "task.json").write_text(json.dumps(body))
+            task("t1", {"usage": {"input_tokens": 17}})
+            w = hd.worker_usage(home)
+            self.assertEqual(w["input"], 17); self.assertIsNone(w["output"]); self.assertIsNone(w["cached_input"])
+            self.assertEqual(w["workers_missing_usage"], {"input": 0, "output": 1, "cached_input": 1})
+            task("t2", {"usage": {"note": "x"}})
+            w = hd.worker_usage(home)
+            self.assertIsNone(w["input"]); self.assertEqual(w["workers_missing_usage"]["input"], 1)
+            self.assertEqual(w["tasks"], 2)
+
+    def test_cleanup_runs_after_collection_timeout_and_failure_is_recorded(self):
+        rows = hd.plan(1, 1, 1)[:1]
+        calls = []
+
+        def fake(cmd, **kw):
+            calls.append(cmd)
+            if cmd[0] == "claude":
+                home = Path(kw["env"]["ORCH_HOME"]); (home / "runs" / "r1").mkdir(parents=True)
+                ws = Path(kw["cwd"]); d = Path(kw["env"]["HOME"], ".claude", "projects", hd.escape_project(ws.resolve()))
+                d.mkdir(parents=True); (d / "sid.jsonl").write_text("{}")
+                return subprocess.CompletedProcess(cmd, 0, json.dumps({"type": "result", "session_id": "sid"}), "")
+            if cmd[1] == "__measure-head":
+                raise subprocess.TimeoutExpired(cmd, 120)
+            return subprocess.CompletedProcess(cmd, 1, "", "close failed")
+        with tempfile.TemporaryDirectory() as tmp, patch.dict("os.environ", {"HOME": tmp}):
+            hd.run_all(Path(tmp, "out"), rows, runner=fake)
+            r = json.loads(Path(tmp, "out", "attempt-0000", "result.json").read_text())
+            self.assertIn(["orch", "run", "end", "--run", "r1"], calls)
+            self.assertEqual(r["status"], "cleanup_failed")
+            self.assertEqual(r["cleanup"][0]["exit_code"], 1)
+            self.assertEqual(r["measure"]["error_type"], "TimeoutExpired")
+            self.assertTrue(Path(tmp, "out", "attempt-0000", "cleanup.json").exists())
+
+    def test_interrupt_leaves_attempt_for_resume(self):
+        rows = hd.plan(1, 1, 1)
+        real, calls, fired = hd.run_attempt, [], []
+
+        def interrupting(attempt, row, *a):
+            calls.append(row["arm"])
+            if not fired:
+                fired.append(1)
+                raise KeyboardInterrupt
+            return dict(**row, status="done")
+        with tempfile.TemporaryDirectory() as tmp, patch.object(hd, "run_attempt", interrupting):
+            with self.assertRaises(KeyboardInterrupt):
+                hd.run_all(tmp, rows)
+            self.assertFalse(Path(tmp, "attempt-0000", "result.json").exists())
+            self.assertTrue(Path(tmp, "attempt-0000", "intent.json").exists())
+            calls.clear()
+            hd.run_all(tmp, rows)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(len(list(Path(tmp).glob("attempt-0000.stale-*"))), 1)
+        self.assertIs(hd.run_attempt, real)
+
+    def _fake_orch(self, tmp, honors_switch=True):
+        b = Path(tmp, "bin", "orch"); b.parent.mkdir()
+        cond = f'[ -n "${hd.SWITCH_ENV}" ]' if honors_switch else "false"
+        b.write_text("#!/bin/sh\ncat >/dev/null\nif " + cond + "; then exit 0; fi\n"
+                     "echo '{\"hookSpecificOutput\":{\"permissionDecision\":\"deny\"}}'\n")
+        b.chmod(0o755)
+        return b
+
+    def _settings(self, home, binary):
+        s = Path(home, ".claude", "settings.json"); s.parent.mkdir(parents=True)
+        s.write_text(json.dumps({"hooks": {"PreToolUse": [{"matcher": "Edit", "hooks": [
+            {"type": "command", "command": f"'{binary}' hook claude"}]}]}}))
+
+    def test_preflight(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            b = self._fake_orch(tmp)
+            base = {"HOME": tmp, "PATH": "/usr/bin:/bin"}
+            with self.assertRaises(hd.PreflightError):  # no settings
+                hd.preflight(str(b), base)
+            self._settings(tmp, b)
+            m = hd.preflight(str(b), base)
+            self.assertTrue(m["switch_off"]["denied"]); self.assertFalse(m["switch_on"]["denied"])
+            self.assertEqual(m["orch"], str(b))
+            with self.assertRaises(hd.PreflightError):  # settings point to another binary
+                hd.preflight("/usr/bin/true", base)
+        with tempfile.TemporaryDirectory() as tmp:
+            b = self._fake_orch(tmp, honors_switch=False)
+            self._settings(tmp, b)
+            with self.assertRaisesRegex(hd.PreflightError, "allow"):
+                hd.preflight(str(b), {"HOME": tmp, "PATH": "/usr/bin:/bin"})
 
     def test_dry_run_never_calls_models(self):
         with tempfile.TemporaryDirectory() as tmp, patch("subprocess.run", side_effect=AssertionError("model")), \
