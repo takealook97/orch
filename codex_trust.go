@@ -16,12 +16,7 @@ import (
 
 var codexTrustTimeout = 15 * time.Second
 
-func codexInstallHome() string {
-	if dir := os.Getenv("CODEX_HOME"); dir != "" {
-		return dir
-	}
-	return filepath.Join(home(), ".codex")
-}
+var lookupCodexForTrust = func() (string, error) { return exec.LookPath("codex") }
 
 type codexHook struct {
 	Key         string
@@ -43,7 +38,7 @@ var codexHookHash = regexp.MustCompile(`^sha256:[0-9a-f]{64}$`)
 // trustCodexHooks asks Codex to compute its trust hashes and edit only the state
 // keys for the exact installed commands from this Codex home's hooks.json.
 func trustCodexHooks(dir, bin string, timeout time.Duration, save func(string) error) ([]string, error) {
-	codex, err := exec.LookPath("codex")
+	codex, err := lookupCodexForTrust()
 	if err != nil {
 		return nil, err
 	}
@@ -72,7 +67,8 @@ func trustCodexHooks(dir, bin string, timeout time.Duration, save func(string) e
 	defer cancel()
 	cmd := exec.CommandContext(ctx, codex, "app-server", "--stdio")
 	cmd.Dir = dir
-	cmd.Env = append(os.Environ(), "CODEX_HOME="+dir)
+	// Override any account home inherited from the installer.
+	cmd.Env = append(cmd.Environ(), "CODEX_HOME="+dir)
 	in, err := cmd.StdinPipe()
 	if err != nil {
 		return nil, err

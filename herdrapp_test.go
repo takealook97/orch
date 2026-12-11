@@ -770,6 +770,7 @@ func TestAppOwnedTabsKnownWorkers(t *testing.T) {
 
 func TestAppWaitReadyReportsCodexHookReview(t *testing.T) {
 	appTest(t)
+	timings.ReadyTimeout = 0
 	hcRun = func(args ...string) ([]byte, error) {
 		switch args[0] {
 		case "get":
@@ -784,5 +785,24 @@ func TestAppWaitReadyReportsCodexHookReview(t *testing.T) {
 	want := "terminal codex-pane is waiting on Codex hook review: run orch install to trust orch hooks, or trust them on /hooks"
 	if err := appWaitReady("codex-pane", "/cwd"); err == nil || err.Error() != want {
 		t.Fatalf("error = %v, want %q", err, want)
+	}
+}
+
+func TestAppWaitReadyAcceptsReadyTerminalWithCodexHookReviewText(t *testing.T) {
+	appTest(t)
+	timings.ReadyTimeout = 0
+	hcRun = func(args ...string) ([]byte, error) {
+		switch args[0] {
+		case "get":
+			return []byte(`{"state":"live","status":{"state":"working"}}`), nil
+		case "read":
+			return []byte("Hooks need review — 1 hook is new or changed"), nil
+		default:
+			t.Fatalf("unexpected command %v", args)
+			return nil, nil
+		}
+	}
+	if err := appWaitReady("codex-pane", "/cwd"); err != nil {
+		t.Fatal(err)
 	}
 }

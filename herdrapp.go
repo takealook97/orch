@@ -458,20 +458,6 @@ func appWaitReady(address, cwd string) error {
 				seen = true
 			}
 		}
-		if time.Now().After(deadline) || (err == nil && (t.State == "finished" || t.Status != nil)) {
-			if text, readErr := agentRead(address, 40); readErr == nil {
-				if reviewErr := hookReviewError("terminal", address, text); reviewErr != nil {
-					return reviewErr
-				}
-			}
-		}
-		if err == nil && t.State == "finished" {
-			exit := -1
-			if t.ExitCode != nil {
-				exit = *t.ExitCode
-			}
-			return fmt.Errorf("terminal %s exited before the agent registered (exit=%v reason=%s): %s", address, exit, t.Reason, appTerminalTail(address, 5))
-		}
 		if err == nil && t.State == "live" {
 			if !paneShowsTrust(address) {
 				if t.Status != nil {
@@ -481,7 +467,20 @@ func appWaitReady(address, cwd string) error {
 				time.Sleep(timings.ReadyPoll)
 			}
 		}
-		if time.Now().After(deadline) {
+		finished := err == nil && t.State == "finished"
+		if finished || time.Now().After(deadline) {
+			if text, readErr := agentRead(address, 40); readErr == nil {
+				if reviewErr := hookReviewError("terminal", address, text); reviewErr != nil {
+					return reviewErr
+				}
+			}
+			if finished {
+				exit := -1
+				if t.ExitCode != nil {
+					exit = *t.ExitCode
+				}
+				return fmt.Errorf("terminal %s exited before the agent registered (exit=%v reason=%s): %s", address, exit, t.Reason, appTerminalTail(address, 5))
+			}
 			if err == nil {
 				return fmt.Errorf("terminal %s not ready (login or folder trust may be blocking)", address)
 			}

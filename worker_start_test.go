@@ -333,3 +333,21 @@ func TestWaitAgentRegisteredReportsCodexHookReview(t *testing.T) {
 		t.Fatalf("error = %v, want %q", err, want)
 	}
 }
+
+func TestConfirmAgentLiveAcceptsReadyAgentWithCodexHookReviewText(t *testing.T) {
+	startupTest(t)
+	herdrRun = func(args ...string) ([]byte, error) {
+		switch strings.Join(args[:2], " ") {
+		case "agent get":
+			return []byte(`{"result":{"pane_id":"p"}}`), nil
+		case "pane read":
+			return []byte(`{"result":{"text":"1 HOOK IS NEW OR CHANGED"}}`), nil
+		default:
+			t.Fatalf("unexpected command %v", args)
+			return nil, nil
+		}
+	}
+	if err := confirmAgentLive("codex-agent", "p", "/cwd"); err != nil {
+		t.Fatal(err)
+	}
+}

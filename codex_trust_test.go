@@ -25,13 +25,18 @@ enabled = false
 func TestCodexInstallTrust(t *testing.T) {
 	for _, mode := range []string{"untrusted", "modified", "trusted", "no binary", "exit", "timeout", "symlink"} {
 		t.Run(mode, func(t *testing.T) {
-			t.Setenv("HOME", t.TempDir())
-			t.Setenv("ORCH_HOME", filepath.Join(home(), ".orch"))
-			dir, err := realPath(t.TempDir())
+			homeDir, err := realPath(t.TempDir())
 			if err != nil {
 				t.Fatal(err)
 			}
-			t.Setenv("CODEX_HOME", dir)
+			t.Setenv("HOME", homeDir)
+			t.Setenv("ORCH_HOME", filepath.Join(homeDir, ".orch"))
+			accountDir := t.TempDir()
+			t.Setenv("CODEX_HOME", accountDir)
+			dir := filepath.Join(homeDir, ".codex")
+			if err := os.Mkdir(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
 			repo := t.TempDir()
 			if err := os.Mkdir(filepath.Join(repo, "skill"), 0700); err != nil {
 				t.Fatal(err)
@@ -55,7 +60,6 @@ func TestCodexInstallTrust(t *testing.T) {
 			}
 			writeTrustFixture(t, target, original)
 			fakeDir := t.TempDir()
-			t.Setenv("PATH", fakeDir)
 			t.Setenv("ORCH_TEST_CODEX_TRUST", mode)
 			t.Setenv("ORCH_TEST_CODEX_TRUST_BINARY", os.Args[0])
 			if mode != "no binary" {
@@ -64,6 +68,9 @@ func TestCodexInstallTrust(t *testing.T) {
 				if err := os.Chmod(fake, 0700); err != nil {
 					t.Fatal(err)
 				}
+				old := lookupCodexForTrust
+				lookupCodexForTrust = func() (string, error) { return fake, nil }
+				t.Cleanup(func() { lookupCodexForTrust = old })
 			}
 			if mode == "timeout" {
 				old := codexTrustTimeout
@@ -82,6 +89,12 @@ func TestCodexInstallTrust(t *testing.T) {
 			rep, err := install(repo, false)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "hooks.json")); err != nil {
+				t.Fatalf("user home hooks: %v", err)
+			}
+			if entries, err := os.ReadDir(accountDir); err != nil || len(entries) != 0 {
+				t.Fatalf("account home entries = %v, err = %v", entries, err)
 			}
 			log := strings.Join(rep.lines, "\n")
 			if !strings.Contains(log, wantReport) {

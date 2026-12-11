@@ -173,7 +173,7 @@ func (r *installReport) add(format string, a ...any) {
 
 func install(repo string, dry bool) (*installReport, error) {
 	rep := &installReport{}
-	codexHooksPath := filepath.Join(codexInstallHome(), "hooks.json")
+	codexHooksPath := codexHooks()
 	repo, _ = filepath.Abs(repo)
 	if _, err := os.Stat(filepath.Join(repo, "skill", "SKILL.md")); err != nil {
 		return nil, fmt.Errorf("not a repository path: %s (skill/SKILL.md missing). specify with --repo", repo)

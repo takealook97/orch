@@ -29,7 +29,7 @@ make install     # check(vet, test, playbook check) -> link ~/.local/bin/orch ->
 orch doctor
 ```
 
-`orch install` first backs up any file it will change to `~/.orch/backups/<timestamp>/`. Install automatically trusts orch’s own Codex hooks. If automatic trust fails, install reports the reason and directs you to `/hooks`.
+`orch install` first backs up any file it will change to `~/.orch/backups/<timestamp>/`. Install writes orch’s Codex hooks to `~/.codex/hooks.json` and automatically trusts them in `~/.codex/config.toml`. An inherited `CODEX_HOME` has no effect on these paths. If automatic trust fails, install reports the reason and directs you to `/hooks`.
 
 ## Start with direct or light
 

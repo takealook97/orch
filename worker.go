@@ -570,19 +570,21 @@ func confirmAgentLive(name, pane, cwd string) error {
 	if err == nil && info.Pane != pane {
 		err = fmt.Errorf("agent lookup returned pane %q", info.Pane)
 	}
+	trust := paneShowsTrust(pane)
+	if err == nil && !trust {
+		return nil
+	}
 	if reviewErr := legacyHookReview(name, pane); reviewErr != nil {
 		return reviewErr
 	}
-	trust := paneShowsTrust(pane)
 	switch {
 	case err != nil && trust:
 		return fmt.Errorf("agent %s left pane %s after start (cwd %s): folder-trust dialog is blocking CLI startup; last lookup: %v", name, pane, cwd, err)
 	case err != nil:
 		return fmt.Errorf("agent %s left pane %s after start (cwd %s): only a shell remains; last lookup: %v", name, pane, cwd, err)
-	case trust:
+	default:
 		return fmt.Errorf("agent %s in pane %s is still on a folder-trust dialog (cwd %s)", name, pane, cwd)
 	}
-	return nil
 }
 
 // waitAgentRegistered requires the requested name to belong to the pane we created.
