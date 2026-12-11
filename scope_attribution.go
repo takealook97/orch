@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 )
@@ -130,9 +131,10 @@ func splitOrchWorktrees(root string, bad []string) (excluded map[string]bool, re
 
 // scopeOwner is another writer that may share a checkout with the worker being collected.
 type scopeOwner struct {
-	label string
-	cwd   string
-	globs []string
+	label   string
+	cwd     string
+	globs   []string
+	changed []string // non-nil restricts ownership to recorded changes
 }
 
 // attributeScopeViolations splits out-of-scope paths of a shared-checkout pane worker into
@@ -154,6 +156,9 @@ func attributeScopeViolations(runID string, w *Worker, root string, bad []string
 	for _, f := range bad {
 		label := ""
 		for _, o := range owners {
+			if o.changed != nil && !slices.Contains(o.changed, f) {
+				continue
+			}
 			if len(repositoryScopeViolations(o.cwd, root, []string{f}, o.globs)) == 0 {
 				label = o.label
 				break
@@ -269,17 +274,22 @@ func concurrentOwners(runID string, w *Worker, root string, now time.Time) []sco
 				continue
 			}
 			if globs := workerOwnedGlobs(o, string(body)); len(globs) > 0 {
-				owners = append(owners, scopeOwner{r.ID + "/" + o.Name, o.Cwd, globs})
+				owners = append(owners, scopeOwner{label: r.ID + "/" + o.Name, cwd: o.Cwd, globs: globs})
 			}
 		}
 		for _, t := range r.Tasks {
 			if t == nil || t.Branch != "" || t.Cwd == "" || len(t.Own) == 0 {
 				continue
 			}
-			if !mine.overlaps(taskSpan(t, now)) || !sameRepo(t.Cwd) {
+			ts := taskSpan(t, now)
+			if !mine.overlaps(ts) || !sameRepo(t.Cwd) {
 				continue
 			}
-			owners = append(owners, scopeOwner{r.ID + "/" + t.ID, t.Cwd, t.Own})
+			// Later finished tasks in this run need evidence even if their span overlapped.
+			if r.ID == runID && !t.Finished.IsZero() && !ts.start.Before(mine.start) && !ts.end.After(now) {
+				continue
+			}
+			owners = append(owners, scopeOwner{label: r.ID + "/" + t.ID, cwd: t.Cwd, globs: t.Own})
 		}
 	}
 	return owners
@@ -298,14 +308,14 @@ func laterTaskOwners(runID string, w *Worker, root string, now time.Time) []scop
 	}
 	var owners []scopeOwner
 	for _, t := range r.Tasks {
-		if t == nil || t.Branch != "" || t.Cwd == "" || len(t.Own) == 0 || t.Finished.IsZero() {
+		if t == nil || t.Branch != "" || t.Cwd == "" || len(t.Own) == 0 || len(t.Changed) == 0 || t.Finished.IsZero() {
 			continue
 		}
 		ts := taskSpan(t, now)
 		if !ts.ok || ts.start.Before(mine.start) || ts.end.After(now) || canonicalPath(repoRoot(t.Cwd)) != root {
 			continue
 		}
-		owners = append(owners, scopeOwner{r.ID + "/" + t.ID, t.Cwd, t.Own})
+		owners = append(owners, scopeOwner{label: r.ID + "/" + t.ID, cwd: t.Cwd, globs: t.Own, changed: t.Changed})
 	}
 	return owners
 }

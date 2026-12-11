@@ -671,6 +671,9 @@ func collectWorkerAs(runFlag, name, actor string) (string, string, error) {
 				if len(bad) > 0 {
 					attributed, rest := attributeScopeViolations(runID, w, root, bad, time.Now())
 					if len(attributed) > 0 {
+						if w.Branch != "" {
+							fresh = slices.DeleteFunc(fresh, func(f string) bool { return attributed[f] != "" })
+						}
 						var parts []string
 						for _, f := range bad {
 							if o, ok := attributed[f]; ok {
@@ -1429,6 +1432,6 @@ func collectSummary(body string) string {
 
 // worktreeDirty reports whether git status --porcelain shows changes; an unreadable worktree counts as dirty.
 func worktreeDirty(dir string) bool {
-	out, err := gitOutput(dir, "status", "--porcelain")
+	out, err := gitOutput(dir, "status", "--porcelain", "--untracked-files=all")
 	return err != nil || strings.TrimSpace(out) != ""
 }

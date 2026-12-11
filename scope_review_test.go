@@ -108,6 +108,7 @@ func TestScopeAttributionRequiresIntervalOverlap(t *testing.T) {
 		"pane-closed-before-start": {pane: &Worker{Started: ago(6 * h), Closed: ago(5 * h)}, started: 4 * h, closed: 3 * h},
 		"task-registered-after":    {task: &Task{Status: "running", Pid: os.Getpid(), Started: ago(2 * h), Heartbeat: now}, prompted: 4 * h, closed: 3 * h},
 		"task-stale-running":       {task: &Task{Status: "running", Heartbeat: ago(72 * h)}, prompted: 4 * h},
+		"later-finished-no-change": {task: &Task{Status: "done", Started: ago(2 * time.Second), Finished: ago(time.Second)}, prompted: 4 * time.Second},
 		"task-short-overlapping":   {task: &Task{Status: "done", Started: ago(3 * time.Second), Finished: ago(500 * time.Millisecond), DurationMS: 2500, Heartbeat: ago(3 * time.Second)}, prompted: 2 * time.Second, attribute: true},
 		"pane-concurrent":          {pane: &Worker{Status: "prompted", Started: ago(2 * time.Minute)}, prompted: time.Minute, attribute: true},
 	} {

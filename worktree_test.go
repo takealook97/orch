@@ -56,7 +56,7 @@ func fixtureWorktree(t *testing.T, r *Run, root, name string) *Worker {
 	if err != nil {
 		t.Fatal(err)
 	}
-	w := &Worker{Name: name, Role: "produce", Status: "done", Cwd: state.Dir, Worktree: state.Dir, Branch: state.Branch, WorktreeBase: root, WorktreeAuto: true}
+	w := &Worker{Name: name, Role: "produce", Status: "done", Closed: time.Now(), Cwd: state.Dir, Worktree: state.Dir, Branch: state.Branch, WorktreeBase: root, WorktreeAuto: true}
 	r.Workers = append(r.Workers, w)
 	saveFixture(t, r)
 	return w
