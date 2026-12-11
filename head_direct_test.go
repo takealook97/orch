@@ -92,6 +92,57 @@ func TestHeadDirectEditSwitch(t *testing.T) {
 	}
 }
 
+func TestHeadGuardOutsideHerdr(t *testing.T) {
+	t.Setenv("ORCH_HOME", t.TempDir())
+	t.Setenv("HERDR_ENV", "")
+	t.Setenv("HC_TERMINAL_ID", "")
+	t.Setenv("ORCH_MUX", "")
+	t.Setenv("ORCH_RUN", "")
+
+	repo := t.TempDir()
+	if out, err := exec.Command("git", "init", "-q", repo).CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	file := filepath.Join(repo, "a.go")
+	if err := os.WriteFile(file, []byte("package a\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("git", "-C", repo, "add", "a.go").CombinedOutput(); err != nil {
+		t.Fatalf("git add: %v %s", err, out)
+	}
+	edit := directHook("Edit", repo, map[string]string{
+		"file_path": file, "old_string": "package a", "new_string": "package b",
+	})
+	for _, tc := range []struct {
+		name, guard, maxLines, role string
+		denied                      bool
+	}{
+		{"unset allows", "", "", "", false},
+		{"one denies", "1", "", "", true},
+		{"direct edit allowed", "1", "20", "", false},
+		{"zero allows", "0", "", "", false},
+		{"worker edit allowed", "1", "", "worker", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("ORCH_HEAD_GUARD", tc.guard)
+			if tc.guard == "" {
+				if err := os.Unsetenv("ORCH_HEAD_GUARD"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			t.Setenv("ORCH_HEAD_DIRECT_MAX_LINES", tc.maxLines)
+			got := decide(edit, tc.role, inHerdr())
+			if tc.denied {
+				if !strings.HasPrefix(got, "Head execution is delegated") {
+					t.Fatalf("want delegation reason, got %q", got)
+				}
+			} else if got != "" {
+				t.Fatalf("want allowed, got %q", got)
+			}
+		})
+	}
+}
+
 func TestLineCount(t *testing.T) {
 	for s, want := range map[string]int{"": 0, "a": 1, "a\n": 1, "a\nb": 2, "a\nb\n": 2, "\n": 1} {
 		if got := lineCount(s); got != want {

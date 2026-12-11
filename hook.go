@@ -208,7 +208,8 @@ func decide(in hookInput, role string, inHerdr bool) string {
 		return ""
 	}
 	if !inHerdr {
-		if envOrch("RUN") != "" {
+		// ORCH_HEAD_GUARD=1 opts a headless Head into the guard outside Herdr.
+		if envOrch("RUN") != "" || os.Getenv("ORCH_HEAD_GUARD") == "1" {
 			return headExecutionReason(in)
 		}
 		return ""
