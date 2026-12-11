@@ -87,7 +87,7 @@ Estimate within 30 seconds of receiving the request.
 | Mode | Condition | Flow |
 |---|---|---|
 | direct | All of: E <= 10 calls/5 min · F <= 2 files, one module · P <= 1 · U pinned · R immediate · no H | No run, no panes. The Head decides; all execution goes to `orch ask`/`orch do` (section 0). Tests run once through `orch test` |
-| light | Exceeds direct, but F <= 5, 1-2 modules · U pinned · R possible · no H | 1 producer (parallel if P >= 2) + 1 independent verification lane. A single producer can be `orch do`; the verification lane is still a pane worker of a different family |
+| light | Exceeds direct, but F <= 5, 1-2 modules · U pinned · R possible · no H | 1 producer (parallel if P >= 2) + 1 independent verification lane when the risk-based rule requires one (section 5). A single producer can be `orch do`; a verification lane is still a pane worker of a different family |
 | full | Any of: F > 5 or 3+ modules · P >= 3 · U needs investigation to pin down · R is cumbersome | Investigate -> (Head design) -> produce -> verification lanes -> integrate |
 | full+ | Any H applies | full + design challenge + 2 critical lanes from different families + an adversarial lane |
 
@@ -95,7 +95,7 @@ H: auth/permissions/secrets/encryption / data deletion, migration, schema, backu
 
 In full, the neutral lane is required only if user-facing output (docs, UI, CLI text, API surface) changed.
 
-light's single verification lane: if it's code and tests exist, the Head runs the tests with `orch test` plus **1 critical lane** (a different family). If it's docs or user-facing output, **1 neutral lane** (`gemini-medium-m`). If both apply, use critical.
+light's verification lane is risk-based: the Head runs the tests with `orch test`, and **1 critical lane** (a different family) is required for auth/permissions/secrets, data/migration/schema, public interface changes, diffs over 200 lines, and the deploy path. It is optional for docs-only changes, tests-only changes, and small `orch do` changes that passed their `--test` and scope check. When review applies, code gets **1 critical lane** and docs or user-facing output gets **1 neutral lane** (`gemini-medium-m`); if both apply, use critical.
 
 **Delegation rule (cost, not time).** Hand a subtask to a lower key when all of these hold:
 
@@ -282,7 +282,7 @@ Default critical-lane placement: author OpenAI -> `claude-medium-m` (or `claude-
 | Mode | Mechanical | Critical | Neutral | Adversarial |
 |---|---|---|---|---|
 | direct | `orch test`, if needed | -- | -- | -- |
-| light | yes (if there's something to run) | yes, for code | yes, for docs/UI | -- |
+| light | yes (if there's something to run) | risk-based: required for auth/permissions/secrets, data/migration/schema, public interface, diff over 200 lines, deploy path; optional for docs-only, tests-only, small `orch do` changes that passed `--test` and scope check | when review applies, for docs/UI (critical wins if both) | -- |
 | full | yes | yes | if user-facing output (docs, UI, CLI text, API surface) changed | optional |
 | full+ | yes | yes, x2, different families | yes | yes |
 
