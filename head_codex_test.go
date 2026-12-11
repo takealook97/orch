@@ -170,3 +170,43 @@ func TestCodexStopInstallUninstall(t *testing.T) {
 		t.Fatal(groups)
 	}
 }
+
+func TestCollectCodexHeadSessionLatestInputUnknown(t *testing.T) {
+	rollout := `{"type":"session_meta","payload":{"id":"` + codexSession + `"}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":300000,"output_tokens":1},"last_token_usage":{"input_tokens":300000,"output_tokens":1}}}}
+{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"output_tokens":2},"last_token_usage":{"output_tokens":1}}}}
+`
+	h, err := collectCodexHeadSession(codexSession, strings.NewReader(rollout))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.Requests != 2 || h.MaxContext == nil || *h.MaxContext != 300000 {
+		t.Fatalf("unexpected request count or max context: %+v", h)
+	}
+	if h.LastContext != nil {
+		t.Fatalf("last context = %d, want unknown", *h.LastContext)
+	}
+}
+
+func TestCodexCellCategoriesComments(t *testing.T) {
+	t.Run("comment only", func(t *testing.T) {
+		categories, edits, reads := codexCellCategories(`// tools.exec_command({cmd: "orch do x"})
+/* tools.apply_patch("patch")
+   tools.view_image({path: "x"}) */
+text("finished")`)
+		if len(categories) != 0 || edits != 0 || reads != 0 {
+			t.Fatalf("unexpected calls: %v, %d edits, %d reads", categories, edits, reads)
+		}
+	})
+	t.Run("real calls with quotes and non-inline arguments", func(t *testing.T) {
+		cell := `const sample = ` + "`// template /* text */`" + `;
+const argument = '/* escaped \'quote */';
+/* comment */ await tools.exec_command({/* command */ cmd: "rg 'https://example.invalid' ."});
+await tools.apply_patch("patch"); await tools.view_image({path: "x"});
+await tools.exec_command(args); // tools.apply_patch("comment")`
+		categories, edits, reads := codexCellCategories(cell)
+		if !reflect.DeepEqual(categories, []string{"inspect_bash"}) || edits != 1 || reads != 1 {
+			t.Fatalf("got %v, %d edits, %d reads", categories, edits, reads)
+		}
+	})
+}

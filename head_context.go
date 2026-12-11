@@ -115,6 +115,16 @@ func headLastContext(session string) (int64, bool) {
 // directories owned by the current user, never symlinks.
 func headWarnDir() (string, bool) {
 	cache := filepath.Join(orchHome(), "cache")
+	st, err := os.Lstat(cache)
+	if os.IsNotExist(err) {
+		if err := os.Mkdir(cache, 0700); err != nil && !os.IsExist(err) {
+			return "", false
+		}
+		st, err = os.Lstat(cache)
+	}
+	if err != nil || !st.IsDir() {
+		return "", false
+	}
 	dir := filepath.Join(cache, "context-warn")
 	if os.MkdirAll(dir, 0700) != nil {
 		return "", false

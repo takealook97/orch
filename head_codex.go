@@ -37,7 +37,8 @@ type codexHeadRecord struct {
 }
 
 // Code-mode exec cells call tools as tools.exec_command({cmd: "..."}); only a
-// plain string literal is decoded, everything else stays unclassifiable.
+// plain string literal is decoded. Calls without inline argument objects are
+// not counted.
 var (
 	codexExecCommand = regexp.MustCompile(`tools\.exec_command\(\s*\{`)
 	codexCmdLiteral  = regexp.MustCompile("^\\s*\\{[^}]*?\\bcmd\\s*:\\s*(\"(?:[^\"\\\\\\n]|\\\\.)*\"|'(?:[^'\\\\\\n]|\\\\.)*'|`[^`$\\\\]*`)")
@@ -66,9 +67,66 @@ func codexStringLiteral(lit string) (string, bool) {
 	return s, true
 }
 
+// stripCodexCellComments removes comments while preserving quoted arguments.
+func stripCodexCellComments(cell string) string {
+	var stripped strings.Builder
+	var quote byte
+	start := 0
+	for i := 0; i < len(cell); {
+		ch := cell[i]
+		if quote != 0 {
+			if ch == quote {
+				quote = 0
+			} else if ch == '\\' && i+1 < len(cell) {
+				i++
+			}
+			i++
+			continue
+		}
+		switch ch {
+		case '"', '\'', '`':
+			quote = ch
+		case '/':
+			if i+1 >= len(cell) {
+				break
+			}
+			var end int
+			switch cell[i+1] {
+			case '/':
+				end = strings.IndexAny(cell[i+2:], "\r\n")
+				if end >= 0 {
+					end += i + 2
+				}
+			case '*':
+				end = strings.Index(cell[i+2:], "*/")
+				if end >= 0 {
+					end += i + 4
+				}
+			default:
+				i++
+				continue
+			}
+			stripped.WriteString(cell[start:i])
+			stripped.WriteByte(' ')
+			if end < 0 {
+				return stripped.String()
+			}
+			start, i = end, end
+			continue
+		}
+		i++
+	}
+	if start == 0 {
+		return cell
+	}
+	stripped.WriteString(cell[start:])
+	return stripped.String()
+}
+
 // codexCellCategories returns one Bash-style category per exec_command call in
 // a code-mode cell, plus counts of patch and read-type tool calls.
 func codexCellCategories(cell string) (categories []string, edits, reads int) {
+	cell = stripCodexCellComments(cell)
 	for _, loc := range codexExecCommand.FindAllStringIndex(cell, -1) {
 		category := "bash_other"
 		if m := codexCmdLiteral.FindStringSubmatch(cell[loc[1]-1:]); m != nil {
@@ -253,15 +311,13 @@ func collectCodexHeadSession(session string, r io.Reader) (HeadSession, error) {
 			if model != "" {
 				models[model]++
 			}
+			h.LastContext = in
 			if in != nil {
 				if err = add(&h.InputSum, *in); err != nil {
 					return h, err
 				}
-				v := *in
-				h.LastContext = &v
-				if h.MaxContext == nil || v > *h.MaxContext {
-					m := v
-					h.MaxContext = &m
+				if h.MaxContext == nil || *in > *h.MaxContext {
+					h.MaxContext = in
 				}
 			}
 			if out != nil {

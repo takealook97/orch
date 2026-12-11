@@ -23,7 +23,7 @@ func headDirectEditAllowed(in hookInput) bool {
 	switch tool := in.tool(); {
 	case tool == "Edit" || tool == "MultiEdit":
 		path, changed, ok = directClaudeEdit(in, tool == "MultiEdit")
-	case goalPatchTool.MatchString(tool) || directShellPatchOnly(in.commandText()):
+	case goalPatchTool.MatchString(tool):
 		path, changed, ok = directPatchEdit(in.commandText())
 	}
 	if !ok || changed > limit {
@@ -92,16 +92,6 @@ func directPatchEdit(text string) (string, int, bool) {
 	return strings.TrimSpace(updates[0][1]), changed, true
 }
 
-// directShellPatchOnly accepts a shell command only when it is a single
-// apply_patch heredoc invocation and nothing else.
-func directShellPatchOnly(cmd string) bool {
-	if !goalShellPatch.MatchString(cmd) {
-		return false
-	}
-	cmd = strings.TrimSpace(cmd)
-	return stripPatchHeredocs(cmd+"\n") != cmd+"\n" && strings.TrimSpace(stripPatchHeredocs(cmd+"\n")) == "apply_patch"
-}
-
 // directEditTarget requires an existing regular file (not a symlink) inside the
 // git work tree that contains cwd. The path is resolved without lexical cleaning,
 // so a symlinked parent followed by ".." cannot hide an escape.
@@ -149,15 +139,17 @@ func gitWorkTree(cwd string) string {
 }
 
 // validGitMarker accepts a .git directory holding HEAD, or a .git file whose
-// first line is "gitdir: <existing directory>".
+// first line points to a gitdir containing HEAD.
 func validGitMarker(path string) bool {
 	info, err := os.Stat(path)
 	if err != nil {
 		return false
 	}
 	if info.IsDir() {
-		_, err := os.Stat(filepath.Join(path, "HEAD"))
-		return err == nil
+		return hasGitHead(path)
+	}
+	if !info.Mode().IsRegular() {
+		return false
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -172,6 +164,10 @@ func validGitMarker(path string) bool {
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(filepath.Dir(path), target)
 	}
-	gi, err := os.Stat(target)
-	return err == nil && gi.IsDir()
+	return hasGitHead(target)
+}
+
+func hasGitHead(dir string) bool {
+	info, err := os.Stat(filepath.Join(dir, "HEAD"))
+	return err == nil && info.Mode().IsRegular()
 }

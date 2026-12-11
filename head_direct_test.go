@@ -164,21 +164,20 @@ func TestHeadDirectShellPatchForm(t *testing.T) {
 	heredoc := "apply_patch <<'EOF'\n" + body + "EOF"
 	cases := []struct {
 		name, cmd string
-		denied    bool
 	}{
-		{"pure heredoc allowed", heredoc, false},
-		{"pure heredoc with trailing newline", heredoc + "\n", false},
-		{"followed by command", heredoc + "\nrm a.go", true},
-		{"semicolon on opener line", "apply_patch <<'EOF'; echo hi\n" + body + "EOF", true},
-		{"semicolon after terminator", heredoc + "\n; echo hi", true},
-		{"piped into apply_patch", "cat <<EOF | apply_patch\n" + body + "EOF", true},
-		{"prefixed command", "echo hi && " + heredoc, true},
+		{"pure heredoc", heredoc},
+		{"pure heredoc with trailing newline", heredoc + "\n"},
+		{"followed by command", heredoc + "\nrm a.go"},
+		{"semicolon on opener line", "apply_patch <<'EOF'; echo hi\n" + body + "EOF"},
+		{"semicolon after terminator", heredoc + "\n; echo hi"},
+		{"piped into apply_patch", "cat <<EOF | apply_patch\n" + body + "EOF"},
+		{"prefixed command", "echo hi && " + heredoc},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			in := directHook("Bash", repo, map[string]any{"command": tc.cmd})
-			if got := directDenied(t, in); got != tc.denied {
-				t.Fatalf("denied=%v want %v (reason %q)", got, tc.denied, headExecutionReason(in))
+			if !directDenied(t, in) {
+				t.Fatalf("shell patch must be denied: %q", tc.cmd)
 			}
 		})
 	}
@@ -220,14 +219,42 @@ func TestHeadDirectGitMarker(t *testing.T) {
 			t.Fatal("want denied")
 		}
 	})
+	t.Run("HEAD directory denied", func(t *testing.T) {
+		dir := newDir()
+		if err := os.MkdirAll(filepath.Join(dir, ".git", "HEAD"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if !directDenied(t, edit(dir)) {
+			t.Fatal("want denied")
+		}
+	})
 	t.Run("linked worktree .git file allowed", func(t *testing.T) {
+		repo := t.TempDir()
+		dir := filepath.Join(t.TempDir(), "linked")
+		for _, args := range [][]string{
+			{"init", "-q"},
+			{"-c", "user.name=Test", "-c", "user.email=test@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "initial", "--allow-empty"},
+			{"worktree", "add", "-q", "--detach", dir},
+		} {
+			if out, err := exec.Command("git", append([]string{"-C", repo}, args...)...).CombinedOutput(); err != nil {
+				t.Fatalf("git %v: %v %s", args, err, out)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, "a.go"), []byte("package a\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if directDenied(t, edit(dir)) {
+			t.Fatal("want allowed")
+		}
+	})
+	t.Run("empty gitdir denied", func(t *testing.T) {
 		dir := newDir()
 		gitdir := t.TempDir()
 		if err := os.WriteFile(filepath.Join(dir, ".git"), []byte("gitdir: "+gitdir+"\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
-		if directDenied(t, edit(dir)) {
-			t.Fatal("want allowed")
+		if !directDenied(t, edit(dir)) {
+			t.Fatal("want denied")
 		}
 	})
 	t.Run("dangling gitdir denied", func(t *testing.T) {

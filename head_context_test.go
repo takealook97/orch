@@ -107,3 +107,17 @@ func TestHeadContextWarningHardLinkedMarker(t *testing.T) {
 		t.Fatalf("other link changed: %q", b)
 	}
 }
+
+func TestHeadContextWarningSymlinkCache(t *testing.T) {
+	home := warnTestSetup(t)
+	outside := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(home, "cache")); err != nil {
+		t.Fatal(err)
+	}
+	if got := headContextWarning([]byte(`{"session_id":"s-big"}`)); got != "" {
+		t.Fatalf("symlinked cache: %q", got)
+	}
+	if _, err := os.Lstat(filepath.Join(outside, "context-warn")); !os.IsNotExist(err) {
+		t.Fatalf("expected no directory in symlink target, stat error: %v", err)
+	}
+}
