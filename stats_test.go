@@ -213,7 +213,7 @@ func TestStatsHeadAggregation(t *testing.T) {
 		t.Fatal(err)
 	}
 	h := report.Head
-	if h.Sessions != 4 || h.Requests != 131 || h.Delegations != 5 || h.InspectBash != 7 || h.MedianMaxContext == nil || *h.MedianMaxContext != 200 || h.MaxContext == nil || *h.MaxContext != 300 || h.RequestsPerDelegation == nil || *h.RequestsPerDelegation != 6 {
+	if h.Sessions != 2 || h.NonOrchSessions != 2 || h.Requests != 30 || h.Delegations != 5 || h.InspectBash != 7 || h.MedianMaxContext == nil || *h.MedianMaxContext != 150 || h.MaxContext == nil || *h.MaxContext != 200 || h.RequestsPerDelegation == nil || *h.RequestsPerDelegation != 6 {
 		t.Fatalf("unexpected head stats: %s", out.String())
 	}
 	if len(report.Rows) != 0 || report.Skipped != 0 {
@@ -248,7 +248,7 @@ func TestStatsHeadMedianAndWindow(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("ORCH_HOME", t.TempDir())
 			for i, n := range tc.values {
-				if err := recordHeadSession(HeadSession{Version: 1, Session: string(rune('a' + i)), LastTS: now, MaxContext: ptrInt64(n)}); err != nil {
+				if err := recordHeadSession(HeadSession{Version: 1, Session: string(rune('a' + i)), LastTS: now, Waits: 1, MaxContext: ptrInt64(n)}); err != nil {
 					t.Fatal(err)
 				}
 			}
