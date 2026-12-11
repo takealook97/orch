@@ -779,7 +779,9 @@ func recordedBranchExists(base, ref string) (bool, error) {
 }
 
 func removeWorktree(runID string, e worktreeEntry, out io.Writer, writerCheck func(string) error) error {
-	if e.Busy && !closedWorkerWorktreeMissing(e.Worker, *e.Dir) {
+	// A closed, finished worker may keep its terminal ID; writerCheck probes it below.
+	probed := e.Busy && finishedWithoutPane(e.Worker)
+	if e.Busy && !probed && !closedWorkerWorktreeMissing(e.Worker, *e.Dir) {
 		return errWorktreeWriter
 	}
 	if e.Task != nil && cleanupTaskWriterLive(runID, e.Task) {
@@ -850,7 +852,7 @@ func removeWorktree(runID string, e worktreeEntry, out io.Writer, writerCheck fu
 				return fmt.Errorf("%w: missing checkout registration has a branch mismatch", errWorktreeRetained)
 			}
 		} else {
-			if e.Busy {
+			if e.Busy && !probed {
 				return errWorktreeWriter
 			}
 			if recovered {
