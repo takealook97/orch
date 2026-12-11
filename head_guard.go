@@ -31,7 +31,11 @@ func headExecutionReason(in hookInput) string {
 			id, _ = resolveRun("")
 		}
 		base := goalPath(runDir(id))
+		direct := headDirectEditAllowed(in)
 		for _, p := range paths {
+			if direct {
+				break // opt-in small edit of one tracked file; shell checks still run below
+			}
 			if !filepath.IsAbs(p) && !strings.HasPrefix(p, "~/") {
 				p = filepath.Join(in.Cwd, p)
 			}
