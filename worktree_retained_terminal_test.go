@@ -53,24 +53,50 @@ func TestRemoveWorktreeProbesRetainedTerminalOfClosedWorker(t *testing.T) {
 	}
 }
 
-// Fails on 40ad06a: the empty-dir busy entry skipped the probe and lost its branch.
-func TestRemoveWorktreeRejectsProbedBranchOnlyEntry(t *testing.T) {
-	r, root, _ := worktreeFixture(t)
-	w := fixtureWorktree(t, r, root, "w")
-	if out, err := exec.Command("git", "-C", root, "worktree", "remove", "--", w.Worktree).CombinedOutput(); err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	w.Terminal, w.Worktree = "t1", ""
-	e := worktreeEntries(r)[0]
-	if !e.Busy {
-		t.Fatal("fixture worker should look busy")
-	}
-	err := removeWorktree(r.ID, e, io.Discard, func(string) error { return nil })
-	if !errors.Is(err, errWorktreeWriter) {
-		t.Fatalf("err=%v, want writer", err)
-	}
-	if !branchPresent(root, w.Branch) {
-		t.Fatal("branch was deleted")
+// A branch-only entry of a closed worker is decided by probing its retained terminal.
+func TestRemoveWorktreeProbesBranchOnlyEntry(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		checkPanes bool
+		alive      func(string) (bool, error)
+		wantWriter bool
+	}{
+		{"probe not live", true, func(string) (bool, error) { return false, nil }, false},
+		{"probe live", true, func(string) (bool, error) { return true, nil }, true},
+		{"probe lookup error", true, func(string) (bool, error) { return false, errors.New("lookup") }, true},
+		{"disk gc", false, func(string) (bool, error) { return false, nil }, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, root, _ := worktreeFixture(t)
+			t.Setenv("ORCH_MUX", "app")
+			r.Backend = "app"
+			w := fixtureWorktree(t, r, root, "w")
+			if out, err := exec.Command("git", "-C", root, "worktree", "remove", "--", w.Worktree).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			w.Terminal, w.Worktree = "t1", ""
+			e := worktreeEntries(r)[0]
+			if !e.Busy {
+				t.Fatal("fixture worker should look busy")
+			}
+			stubPaneAlive(t, tc.alive)
+			err := removeWorktree(r.ID, e, io.Discard, cleanupWriterCheck([]*Run{r}, tc.checkPanes))
+			if got := errors.Is(err, errWorktreeWriter); got != tc.wantWriter {
+				t.Fatalf("err=%v, want writer=%v", err, tc.wantWriter)
+			}
+			if tc.wantWriter {
+				if !branchPresent(root, w.Branch) {
+					t.Fatal("branch was deleted")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("removal failed: %v", err)
+			}
+			if branchPresent(root, w.Branch) {
+				t.Fatal("branch still present")
+			}
+		})
 	}
 }
 

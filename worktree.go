@@ -780,9 +780,15 @@ func recordedBranchExists(base, ref string) (bool, error) {
 
 func removeWorktree(runID string, e worktreeEntry, out io.Writer, writerCheck func(string) error) error {
 	// A closed, finished worker may keep its terminal ID; writerCheck probes it below.
-	probed := e.Busy && *e.Dir != "" && finishedWithoutPane(e.Worker)
+	probed := e.Busy && finishedWithoutPane(e.Worker)
 	if e.Busy && !probed && !closedWorkerWorktreeMissing(e.Worker, *e.Dir) {
 		return errWorktreeWriter
+	}
+	if probed && *e.Dir == "" {
+		// A branch-only entry has no checkout to probe; ask about the worker's terminal.
+		if err := writerCheck(workerProbeKey(runID, e.Worker.Name)); err != nil {
+			return err
+		}
 	}
 	if e.Task != nil && cleanupTaskWriterLive(runID, e.Task) {
 		return fmt.Errorf("%w (%s/%s)", errWorktreeWriter, runID, e.Task.ID)
@@ -946,6 +952,9 @@ func cleanupWriterCheck(runs []*Run, checkPanes bool) func(string) error {
 		if dir == "" {
 			return nil
 		}
+		if runID, name, ok := parseWorkerProbeKey(dir); ok {
+			return probeClosedWorker(runs, runID, name, checkPanes, liveness)
+		}
 		for _, r := range runs {
 			for _, w := range r.Workers {
 				if w == nil || !worktreeWorkerMayWrite(w) ||
@@ -969,6 +978,53 @@ func cleanupWriterCheck(runs []*Run, checkPanes bool) func(string) error {
 		}
 		return nil
 	}
+}
+
+const workerProbePrefix = "\x00worker\x00"
+
+// workerProbeKey asks a writer check about a worker's retained terminal
+// instead of a checkout path. A check that cannot probe must refuse it.
+func workerProbeKey(runID, name string) string {
+	return workerProbePrefix + runID + "\x00" + name
+}
+
+func parseWorkerProbeKey(key string) (runID, name string, ok bool) {
+	rest, ok := strings.CutPrefix(key, workerProbePrefix)
+	if !ok {
+		return "", "", false
+	}
+	runID, name, ok = strings.Cut(rest, "\x00")
+	return runID, name, ok
+}
+
+// probeClosedWorker fails closed unless a finished worker's terminal is
+// confirmed gone. Disk GC has no pane access.
+func probeClosedWorker(runs []*Run, runID, name string, checkPanes bool, liveness *paneLiveness) error {
+	refused := fmt.Errorf("%w (%s/%s)", errWorktreeWriter, runID, name)
+	if !checkPanes {
+		return refused
+	}
+	for _, r := range runs {
+		if r.ID != runID {
+			continue
+		}
+		for _, w := range r.Workers {
+			if w == nil || w.Name != name {
+				continue
+			}
+			if !finishedWithoutPane(w) {
+				return refused
+			}
+			if runBackend(r) != "app" && w.Terminal == "" {
+				return nil
+			}
+			if live, _ := liveness.paneWriterLive(r, w); live {
+				return refused
+			}
+			return nil
+		}
+	}
+	return refused
 }
 
 func cleanupTaskWriterLive(runID string, t *Task) bool {
