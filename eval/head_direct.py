@@ -1,0 +1,506 @@
+"""head_direct: real headless Fable Head sessions with the small-edit switch on versus off.
+
+Arm "direct" sets ORCH_HEAD_DIRECT_MAX_LINES=20; arm "delegate" leaves it unset.
+Each attempt gets a fresh git workspace and a private ORCH_HOME, so the Head
+summary row written by `orch __measure-head` and any worker task.json files
+belong to that attempt alone. Hidden tests live outside the workspace and run
+after the session. Missing measurements stay null, never 0.
+
+  python3 eval/run.py schedule --only head_direct         # write and print the plan, no model calls
+  python3 eval/run.py run --only head_direct --dry-run    # same, with the exact commands
+  python3 eval/run.py run --only head_direct [--root DIR] # run; rerun with --root to resume
+  python3 eval/run.py report DIR
+"""
+import argparse
+import json
+import os
+import re
+import shutil
+import statistics
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import experiment
+
+ARMS = ("direct", "delegate")
+SWITCH_ENV = "ORCH_HEAD_DIRECT_MAX_LINES"
+SWITCH_VALUE = "20"
+MODEL = "claude-fable-5-2"
+DEFAULT_TIMEOUT = 900
+DEFAULT_REPS = 2
+HIDDEN_TIMEOUT = 60
+SAVING_THRESHOLD = 0.30
+HEAD_SUFFIX = "\n\nYou are the orch Head; follow your orch rules."
+
+BASE = {
+    "shop/__init__.py": "",
+    "shop/pricing.py": '''def apply_discount(price, percent):
+    """Return price reduced by percent (0-100), rounded to 2 decimals."""
+    if not 0 <= percent <= 100:
+        raise ValueError("percent must be between 0 and 100")
+    return round(price * (100 - percent) / 100, 2)
+
+
+def bulk_price(unit_price, quantity):
+    """Unit price times quantity; 10 or more units get 5% off."""
+    total = unit_price * quantity
+    if quantity >= 10:
+        total = apply_discount(total, 5)
+    return round(total, 2)
+''',
+    "shop/text.py": '''def slugify(title):
+    """Lowercase words joined by single hyphens; non-alphanumerics separate words."""
+    words = []
+    current = ""
+    for ch in title.lower():
+        if ch.isalnum():
+            current += ch
+        elif current:
+            words.append(current)
+            current = ""
+    if current:
+        words.append(current)
+    return "-".join(words)
+
+
+def truncate(text, limit):
+    """Return text if it fits in limit characters, else cut it so the result ends with '...' and fits."""
+    if len(text) <= limit:
+        return text
+    return text[: max(0, limit - 3)] + "..."
+''',
+    "shop/inventory.py": '''class Inventory:
+    def __init__(self):
+        self._stock = {}
+
+    def add(self, sku, count):
+        if count <= 0:
+            raise ValueError("count must be positive")
+        self._stock[sku] = self._stock.get(sku, 0) + count
+
+    def remove(self, sku, count):
+        have = self._stock.get(sku, 0)
+        if count > have:
+            raise ValueError("insufficient stock")
+        self._stock[sku] = have - count
+
+    def available(self, sku):
+        return self._stock.get(sku, 0)
+''',
+    "shop/tax.py": '''RATES = {"standard": 0.10, "reduced": 0.05, "zero": 0.0}
+
+
+def rate_for(category):
+    return RATES.get(category, RATES["standard"])
+
+
+def tax_amount(net, category):
+    return round(net * rate_for(category), 2)
+''',
+    "shop/orders.py": '''from shop.pricing import bulk_price
+from shop.tax import tax_amount
+
+
+def line_total(item):
+    """item: dict with unit_price, quantity and optional category. Returns net plus tax."""
+    net = bulk_price(item["unit_price"], item["quantity"])
+    return round(net + tax_amount(net, item.get("category", "standard")), 2)
+
+
+def order_total(items):
+    return round(sum(line_total(i) for i in items), 2)
+''',
+    "README.md": "# shop\n\nSmall pricing package. Run `python3 -m unittest` from the repository root.\n",
+    ".gitignore": "__pycache__/\n*.pyc\n",
+}
+
+_T = "import unittest\n{imports}\n\n\nclass Hidden(unittest.TestCase):\n{body}\n\nif __name__ == '__main__':\n    unittest.main()\n"
+
+
+def _hidden(imports, cases):
+    body = "\n".join(f"    def test_{i}(self):\n        {c}\n" for i, c in enumerate(cases))
+    return _T.format(imports=imports, body=body)
+
+
+# Each task injects one bug into BASE (old -> new); BASE itself is the reference fix.
+TASKS = [
+    dict(id="s1-discount", cls="small", file="shop/pricing.py",
+         old="if not 0 <= percent <= 100:", new="if not 0 < percent <= 100:",
+         prompt="In shop/pricing.py, `apply_discount` raises ValueError when percent is 0. A 0% discount must be "
+                "allowed and return the price unchanged. Fix `apply_discount`.",
+         hidden=_hidden("from shop.pricing import apply_discount", [
+             "self.assertEqual(apply_discount(19.99, 0), 19.99)",
+             "self.assertEqual(apply_discount(200, 25), 150.0)",
+             "self.assertEqual(apply_discount(80, 100), 0.0)",
+             "self.assertRaises(ValueError, apply_discount, 10, -1)",
+             "self.assertRaises(ValueError, apply_discount, 10, 101)"])),
+    dict(id="s2-slugify", cls="small", file="shop/text.py",
+         old="    if current:\n        words.append(current)\n    return", new="    return",
+         prompt="In shop/text.py, `slugify` drops the last word: slugify('Hello World') returns 'hello' instead of "
+                "'hello-world'. Fix `slugify`.",
+         hidden=_hidden("from shop.text import slugify", [
+             "self.assertEqual(slugify('Hello World'), 'hello-world')",
+             "self.assertEqual(slugify('  Fast, Cheap & Good!  '), 'fast-cheap-good')",
+             "self.assertEqual(slugify('one'), 'one')",
+             "self.assertEqual(slugify('***'), '')"])),
+    dict(id="s3-remove", cls="small", file="shop/inventory.py",
+         old="if count > have:", new="if count >= have:",
+         prompt="In shop/inventory.py, `Inventory.remove` refuses to remove the exact remaining stock (removing 3 of 3 "
+                "raises ValueError). Removing all remaining units must work. Fix `Inventory.remove`.",
+         hidden=_hidden("from shop.inventory import Inventory", [
+             "inv = Inventory(); inv.add('a', 3); inv.remove('a', 3); self.assertEqual(inv.available('a'), 0)",
+             "inv = Inventory(); inv.add('a', 3); inv.remove('a', 1); self.assertEqual(inv.available('a'), 2)",
+             "inv = Inventory(); inv.add('a', 3); self.assertRaises(ValueError, inv.remove, 'a', 4)",
+             "inv = Inventory(); self.assertRaises(ValueError, inv.add, 'a', 0)"])),
+    dict(id="s4-truncate", cls="small", file="shop/text.py",
+         old='return text[: max(0, limit - 3)] + "..."', new='return text[:limit] + "..."',
+         prompt="In shop/text.py, `truncate` returns strings longer than `limit`: truncate('abcdefghij', 6) returns "
+                "'abcdef...'. The result must fit in `limit` characters and end with '...'. Fix `truncate`.",
+         hidden=_hidden("from shop.text import truncate", [
+             "self.assertEqual(truncate('abcdefghij', 6), 'abc...')",
+             "self.assertEqual(truncate('short', 10), 'short')",
+             "self.assertEqual(truncate('exact', 5), 'exact')",
+             "self.assertLessEqual(len(truncate('a' * 50, 8)), 8)"])),
+    dict(id="i1-bulk", cls="investigate", file="shop/pricing.py",
+         old="if quantity >= 10:", new="if quantity > 10:",
+         prompt="Customers who order exactly 10 units of an item are charged the full price in their order total, "
+                "but our policy is that 10 or more units get the bulk discount. Find the cause in this repository and fix it.",
+         hidden=_hidden("from shop.orders import order_total, line_total", [
+             "self.assertEqual(line_total({'unit_price': 10, 'quantity': 10, 'category': 'zero'}), 95.0)",
+             "self.assertEqual(line_total({'unit_price': 10, 'quantity': 9, 'category': 'zero'}), 90.0)",
+             "self.assertEqual(order_total([{'unit_price': 10, 'quantity': 10}]), 104.5)",
+             "self.assertEqual(line_total({'unit_price': 2, 'quantity': 20, 'category': 'zero'}), 38.0)"])),
+    dict(id="i2-reduced", cls="investigate", file="shop/tax.py",
+         old='"reduced": 0.05', new='"reduce": 0.05',
+         prompt="Order totals for items in the 'reduced' tax category come out too high; they look like they are taxed "
+                "at the standard rate. Find the cause in this repository and fix it.",
+         hidden=_hidden("from shop.orders import line_total\nfrom shop.tax import tax_amount", [
+             "self.assertEqual(line_total({'unit_price': 100, 'quantity': 1, 'category': 'reduced'}), 105.0)",
+             "self.assertEqual(tax_amount(100, 'reduced'), 5.0)",
+             "self.assertEqual(tax_amount(100, 'standard'), 10.0)",
+             "self.assertEqual(tax_amount(100, 'unknown'), 10.0)"])),
+]
+BY_ID = {t["id"]: t for t in TASKS}
+
+
+def case_count(task):
+    return len(re.findall(r"^    def test_", task["hidden"], re.M))
+
+
+def workspace_files(task, fixed=False):
+    files = dict(BASE)
+    if not fixed:
+        body = files[task["file"]]
+        if body.count(task["old"]) != 1:
+            raise ValueError(f"{task['id']}: bug anchor must occur exactly once")
+        files[task["file"]] = body.replace(task["old"], task["new"])
+    return files
+
+
+def make_workspace(path, task, fixed=False):
+    import run
+    for name, body in workspace_files(task, fixed).items():
+        p = Path(path, name)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(body)
+    for args in (["init", "-q"], ["config", "user.email", "eval@orch"], ["config", "user.name", "orch-eval"],
+                 ["add", "-A"], ["commit", "-q", "-m", "fixture"]):
+        run.sh("git", "-C", str(path), *args)
+
+
+def run_hidden(task, workspace, hidden_dir):
+    """Hidden tests sit outside the workspace; only a fully loaded suite earns credit."""
+    hidden_dir = Path(hidden_dir)
+    hidden_dir.mkdir(parents=True, exist_ok=True)
+    (hidden_dir / "test_hidden.py").write_text(task["hidden"])
+    total = case_count(task)
+    try:
+        res = subprocess.run([sys.executable, "-B", "-m", "unittest", "-q", "test_hidden"], cwd=hidden_dir,
+                             env=dict(os.environ, PYTHONPATH=str(Path(workspace).resolve())),
+                             capture_output=True, text=True, timeout=HIDDEN_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        experiment.persist(hidden_dir / "result.json", dict(status="timeout"))
+        return 0, total
+    experiment.persist(hidden_dir / "result.json", dict(exit_code=res.returncode, stdout=res.stdout, stderr=res.stderr))
+    return experiment.hidden_passed(total, res.returncode, res.stderr), total
+
+
+def escape_project(cwd):
+    """Claude Code's project directory name: '/' and '.' become '-'."""
+    return re.sub(r"[/.]", "-", str(cwd))
+
+
+def transcript_path(cwd, session, home=None):
+    base = Path(home or Path.home(), ".claude", "projects")
+    path = base / escape_project(os.path.realpath(cwd)) / f"{session}.jsonl"
+    if path.exists():
+        return path
+    # Fall back to a unique match if Claude Code's escape differs from ours.
+    matches = list(base.glob(f"*/{session}.jsonl"))
+    return matches[0] if len(matches) == 1 else path
+
+
+def head_command(task, model=MODEL):
+    return ["claude", "-p", "--model", model, "--output-format", "json", task["prompt"] + HEAD_SUFFIX]
+
+
+def attempt_env(arm, orch_home, base=None):
+    env = dict(base if base is not None else os.environ)
+    env.pop(SWITCH_ENV, None)
+    if arm == "direct":
+        env[SWITCH_ENV] = SWITCH_VALUE
+    env.update(ORCH_HEAD_GUARD="1", ORCH_HOME=str(orch_home))
+    return env
+
+
+def parse_claude_json(stdout):
+    try:
+        data = json.loads(stdout)
+    except (TypeError, ValueError):
+        return {}
+    if isinstance(data, list):  # Some versions emit the event list; the result event carries the session.
+        data = next((e for e in reversed(data) if isinstance(e, dict) and e.get("type") == "result"), {})
+    return data if isinstance(data, dict) else {}
+
+
+def read_head_row(orch_home, session):
+    """Last HeadSession row for session from the attempt's private ORCH_HOME, or None."""
+    path = Path(orch_home, "measurements", "head_sessions.jsonl")
+    if not path.exists():
+        return None
+    row = None
+    for line in path.read_text().splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(item, dict) and item.get("session") == session:
+            row = item
+    return row
+
+
+def worker_usage(orch_home):
+    """Sum usage over worker task.json files; None when no file reports usage."""
+    total, seen = {"input": 0, "output": 0, "cached_input": 0}, 0
+    for p in sorted(Path(orch_home, "runs").glob("*/tasks/*/task.json")):
+        try:
+            usage = json.loads(p.read_text()).get("usage")
+        except (OSError, ValueError, AttributeError):
+            continue
+        if not isinstance(usage, dict):
+            continue
+        seen += 1
+        for key, field in (("input", "input_tokens"), ("output", "output_tokens"), ("cached_input", "cached_input_tokens")):
+            value = usage.get(field)
+            if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+                total[key] += value
+    return dict(total, tasks_with_usage=seen) if seen else None
+
+
+HEAD_FIELDS = ("input_sum", "output_sum", "requests", "max_context", "last_context", "delegations", "waits",
+               "orch_other", "edits", "reads")
+
+
+def run_attempt(attempt, row, timeout=DEFAULT_TIMEOUT, orch="orch", model=MODEL, runner=subprocess.run):
+    task = BY_ID[row["task"]]
+    attempt = Path(attempt)
+    ws, orch_home = attempt / "workspace", attempt / "orch-home"
+    make_workspace(ws, task)
+    orch_home.mkdir(parents=True, exist_ok=True)
+    env = attempt_env(row["arm"], orch_home)
+    cmd = head_command(task, model)
+    started_unix, started = time.time(), time.monotonic()
+    try:
+        res = runner(cmd, cwd=ws, env=env, capture_output=True, text=True, timeout=timeout)
+        exit_code, stdout, stderr, status = res.returncode, res.stdout, res.stderr, "done" if res.returncode == 0 else "failed"
+    except subprocess.TimeoutExpired as e:
+        exit_code, stdout, stderr, status = 124, e.stdout or "", e.stderr or "", "timeout"
+    wall_ms = round((time.monotonic() - started) * 1000)
+    if isinstance(stdout, bytes): stdout = stdout.decode(errors="replace")
+    if isinstance(stderr, bytes): stderr = stderr.decode(errors="replace")
+    experiment.persist(attempt / "session.json", dict(cmd=cmd, exit_code=exit_code, stdout=stdout, stderr=stderr,
+                                                      started_unix=started_unix, ended_unix=time.time()))
+    session = parse_claude_json(stdout).get("session_id")
+    transcript = transcript_path(ws, session) if session else None
+    head, measure = None, None
+    if session and transcript and transcript.exists():
+        m = runner([orch, "__measure-head", "--session", session, "--session-file", str(transcript)],
+                   env=env, capture_output=True, text=True, timeout=120)
+        measure = dict(exit_code=m.returncode, stderr=m.stderr)
+        head = read_head_row(orch_home, session)
+    # Close any run the Head left open inside its private ORCH_HOME.
+    for run_dir in sorted(Path(orch_home, "runs").glob("*")):
+        if run_dir.is_dir():
+            runner([orch, "run", "end", "--run", run_dir.name], env=env, capture_output=True, text=True, timeout=120)
+    passed, total = run_hidden(task, ws, attempt / "hidden")
+    return dict(**row, cls=task["cls"], status=status, exit_code=exit_code, wall_ms=wall_ms, session=session,
+                transcript=str(transcript) if transcript else None, measure=measure, head_row_found=head is not None,
+                head={k: (head or {}).get(k) for k in HEAD_FIELDS}, worker=worker_usage(orch_home),
+                quality_passed=passed, quality_total=total)
+
+
+def plan(reps=DEFAULT_REPS, seed=1, limit=None):
+    ids = [t["id"] for t in TASKS[:limit]]
+    return experiment.schedule(ids, reps, seed, ARMS)
+
+
+def run_all(root, rows, timeout=DEFAULT_TIMEOUT, orch="orch", model=MODEL, runner=subprocess.run):
+    """Durable attempts: intent.json before launch, result.json after; completed attempts are skipped."""
+    root = Path(root)
+    for i, row in enumerate(rows):
+        attempt = root / ("attempt-%04d" % i)
+        if (attempt / "result.json").exists():
+            continue
+        if attempt.exists():  # An interrupted attempt restarts in a fresh sibling; the old one stays as evidence.
+            attempt.rename(attempt.with_name(attempt.name + ".stale-%d" % time.time_ns()))
+        attempt.mkdir(parents=True)
+        experiment.persist(attempt / "intent.json", row)
+        start = time.monotonic()
+        try:
+            result = run_attempt(attempt, row, timeout, orch, model, runner)
+        except BaseException as e:  # noqa: BLE001
+            result = dict(**row, cls=BY_ID[row["task"]]["cls"], status="interrupted" if isinstance(e, KeyboardInterrupt) else "failed",
+                          error_type=type(e).__name__, error=str(e)[:500], wall_ms=round((time.monotonic() - start) * 1000),
+                          head={k: None for k in HEAD_FIELDS}, worker=None, quality_passed=0,
+                          quality_total=case_count(BY_ID[row["task"]]))
+            experiment.persist(attempt / "result.json", result)
+            if isinstance(e, (KeyboardInterrupt, SystemExit)):
+                raise
+            continue
+        experiment.persist(attempt / "result.json", result)
+
+
+def _median(values):
+    vals = [v for v in values if isinstance(v, (int, float)) and not isinstance(v, bool)]
+    return statistics.median(vals) if vals else None
+
+
+METRICS = {
+    "head_input_sum": lambda r: (r.get("head") or {}).get("input_sum"),
+    "head_output_sum": lambda r: (r.get("head") or {}).get("output_sum"),
+    "head_requests": lambda r: (r.get("head") or {}).get("requests"),
+    "head_delegations": lambda r: (r.get("head") or {}).get("delegations"),
+    "worker_input": lambda r: (r.get("worker") or {}).get("input"),
+    "worker_output": lambda r: (r.get("worker") or {}).get("output"),
+    "duration_s": lambda r: None if r.get("wall_ms") is None else r["wall_ms"] / 1000,
+}
+
+
+def summarize(rows, scheduled):
+    groups = {}
+    for r in rows:
+        groups.setdefault(f"{r['cls']}/{r['arm']}", []).append(r)
+    out = {}
+    for key, rs in sorted(groups.items()):
+        g = {name: _median(f(r) for r in rs) for name, f in METRICS.items()}
+        g.update(n=len(rs), n_head_measured=sum(METRICS["head_input_sum"](r) is not None for r in rs),
+                 n_worker_measured=sum(r.get("worker") is not None for r in rs),
+                 quality_passed=sum(r["quality_passed"] for r in rs), quality_total=sum(r["quality_total"] for r in rs),
+                 tasks_fully_passed=sum(r["quality_passed"] == r["quality_total"] for r in rs))
+        g["pass_rate"] = g["quality_passed"] / g["quality_total"] if g["quality_total"] else None
+        out[key] = g
+    pairs = {}
+    for r in rows:
+        pairs.setdefault((r["task"], r["repetition"]), {})[r["arm"]] = r
+    diffs = []
+    for (task, rep), p in sorted(pairs.items()):
+        if set(p) != set(ARMS):
+            continue
+        d = dict(task=task, repetition=rep, cls=p["direct"]["cls"])
+        for name, f in METRICS.items():
+            a, b = f(p["direct"]), f(p["delegate"])
+            d[name] = None if a is None or b is None else a - b
+        d["quality_passed"] = p["direct"]["quality_passed"] - p["delegate"]["quality_passed"]
+        diffs.append(d)
+    return dict(groups=out, paired_differences_direct_minus_delegate=diffs, scheduled_attempts=scheduled,
+                recorded_attempts=len(rows), complete_pairs=len(diffs), missing_attempts=scheduled - len(rows),
+                rule=decision(rows))
+
+
+def decision(rows, threshold=SAVING_THRESHOLD):
+    """Plan 2c: switch on reduces Head inclusive input on small tasks by >= threshold with equal quality."""
+    small = [r for r in rows if r["cls"] == "small"]
+    med = {arm: _median(METRICS["head_input_sum"](r) for r in small if r["arm"] == arm) for arm in ARMS}
+    q = {arm: (sum(r["quality_passed"] for r in small if r["arm"] == arm),
+               sum(r["quality_total"] for r in small if r["arm"] == arm)) for arm in ARMS}
+    equal = all(q[a][1] for a in ARMS) and q["direct"][0] * q["delegate"][1] >= q["delegate"][0] * q["direct"][1]
+    if med["direct"] is None or not med["delegate"]:
+        return dict(reduction=None, quality_equal=equal, adopt=False,
+                    text=f"rule: insufficient Head measurements on small tasks (threshold {threshold:.0%}), "
+                         f"quality equal: {'yes' if equal else 'no'}")
+    reduction = 1 - med["direct"] / med["delegate"]
+    return dict(reduction=reduction, quality_equal=equal, adopt=reduction >= threshold and equal,
+                text=f"rule: direct reduces Head input on small tasks by {reduction:.0%} (threshold {threshold:.0%}), "
+                     f"quality equal: {'yes' if equal else 'no'}")
+
+
+def render(root):
+    root = Path(root)
+    sched = json.loads((root / "schedule.json").read_text())
+    rows = [json.loads(p.read_text()) for p in sorted(root.glob("attempt-[0-9][0-9][0-9][0-9]/result.json"))]
+    s = summarize(rows, len(sched["rows"]))
+    experiment.persist(root / "summary.json", s)
+    experiment.persist(root / "rows.json", rows)
+    fmt = lambda v: "—" if v is None else (f"{v:.0f}" if isinstance(v, (int, float)) and abs(v) >= 10 else f"{v:.2f}" if isinstance(v, float) else str(v))
+    lines = ["# head_direct: Head small edits (direct, switch 20 lines) versus delegation", "",
+             f"- attempts recorded {s['recorded_attempts']}/{s['scheduled_attempts']}, complete pairs {s['complete_pairs']}",
+             "- Medians over measured attempts only; missing values stay missing (—).", "",
+             "| class/arm | n | Head input | Head output | requests | delegations | worker input | worker output | duration s | pass rate | Head measured |",
+             "|---|---|---|---|---|---|---|---|---|---|---|"]
+    for key, g in s["groups"].items():
+        lines.append(f"| {key} | {g['n']} | {fmt(g['head_input_sum'])} | {fmt(g['head_output_sum'])} | {fmt(g['head_requests'])} | "
+                     f"{fmt(g['head_delegations'])} | {fmt(g['worker_input'])} | {fmt(g['worker_output'])} | "
+                     f"{fmt(g['duration_s'])} | {fmt(g['pass_rate'])} | {g['n_head_measured']}/{g['n']} |")
+    lines += ["", "## Paired differences (direct − delegate)", "",
+              "| task | rep | Head input | Head output | requests | worker input | duration s | hidden passed |", "|---|---|---|---|---|---|---|---|"]
+    for d in s["paired_differences_direct_minus_delegate"]:
+        lines.append(f"| {d['task']} | {d['repetition']} | {fmt(d['head_input_sum'])} | {fmt(d['head_output_sum'])} | "
+                     f"{fmt(d['head_requests'])} | {fmt(d['worker_input'])} | {fmt(d['duration_s'])} | {d['quality_passed']} |")
+    lines += ["", s["rule"]["text"], "",
+              "Only observed numbers are reported; the sample is small (2 repetitions) and no saving beyond them is claimed.", ""]
+    text = "\n".join(lines)
+    (root / "report.md").write_text(text)
+    return text
+
+
+def main(argv=None):
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("command", choices=["schedule", "run"])
+    p.add_argument("--only", choices=["head_direct"], default="head_direct")
+    p.add_argument("--repetitions", type=int, default=DEFAULT_REPS)
+    p.add_argument("--seed", type=int, default=1)
+    p.add_argument("--limit", type=int)
+    p.add_argument("--timeout-seconds", type=int, default=DEFAULT_TIMEOUT)
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--root")
+    p.add_argument("--orch", default=shutil.which("orch") or "orch")
+    p.add_argument("--model", default=MODEL)
+    a = p.parse_args(argv)
+    if a.timeout_seconds < 1 or a.repetitions < 1 or (a.limit is not None and a.limit < 1):
+        p.error("timeout, repetitions and limit must be positive")
+    root = Path(a.root or f"eval/out/head_direct-{time.time_ns()}").resolve()
+    if (root / "schedule.json").exists():  # Resume: the stored plan wins over flags.
+        sched = json.loads((root / "schedule.json").read_text())
+    else:
+        root.mkdir(parents=True, exist_ok=True)
+        sched = dict(version=1, experiment="head_direct", seed=a.seed, repetitions=a.repetitions, model=a.model,
+                     timeout_seconds=a.timeout_seconds, switch={SWITCH_ENV: SWITCH_VALUE}, rows=plan(a.repetitions, a.seed, a.limit))
+        experiment.persist(root / "schedule.json", sched)
+    rows = sched["rows"]
+    if a.command == "schedule" or a.dry_run:
+        for i, r in enumerate(rows):
+            switch = f"{SWITCH_ENV}={SWITCH_VALUE} " if r["arm"] == "direct" else ""
+            cmd = " ".join(head_command(BY_ID[r["task"]], sched.get("model", a.model))[:6])
+            line = f"attempt-{i:04d} {r['task']:<12} rep={r['repetition']} arm={r['arm']}"
+            print(line + (f"  ORCH_HEAD_GUARD=1 ORCH_HOME=<attempt>/orch-home {switch}{cmd} <prompt>" if a.dry_run else ""))
+        print(f"{len(rows)} attempts · {root / 'schedule.json'}")
+        return 0
+    run_all(root, rows, sched.get("timeout_seconds", a.timeout_seconds), a.orch, sched.get("model", a.model))
+    print(render(root))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

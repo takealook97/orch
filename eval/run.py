@@ -19,6 +19,8 @@ Review and parallel experiments run as one orch DAG, so row caps, fallback and p
             asks and durable attempts live in experiment.py.
   duration: 1/5/15-minute target workloads compare single versus parallel panes;
             labels are hypotheses and observed timings/quality are reported.
+  head_direct: real headless Fable Head sessions with ORCH_HEAD_DIRECT_MAX_LINES=20 versus unset,
+            6 tasks x 2 arms x 2 repetitions; see eval/head_direct.py.
   Use schedule or run --dry-run to inspect without model calls.
   No empirical Head savings are claimed.
 """
@@ -318,6 +320,14 @@ def report(root):
 
 
 def main(argv):
+    if "--only" in argv and argv.index("--only") + 1 < len(argv) and argv[argv.index("--only") + 1] == "head_direct":
+        import head_direct
+        return head_direct.main(argv[1:])
+    if len(argv) > 2 and argv[1] == "report" and os.path.exists(os.path.join(argv[2], "schedule.json")) and \
+            json.load(open(os.path.join(argv[2], "schedule.json"))).get("experiment") == "head_direct":
+        import head_direct
+        print(head_direct.render(argv[2]))
+        return 0
     if len(argv) > 2 and argv[1] == "report" and os.path.exists(os.path.join(argv[2], "schedule.json")):
         import experiment
         print(experiment.render(argv[2]))
