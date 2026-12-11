@@ -281,6 +281,26 @@ func appExists(id string) (bool, error) {
 	}
 	return t.State == "live", nil
 }
+
+// appWriterLive is the cleanup liveness rule: a terminal is absent only when hc reports
+// not_found or the state is exactly "finished". Any other state stays unverified.
+func appWriterLive(id string) (bool, error) {
+	t, err := hcGet(appAddress(id))
+	if errors.Is(err, errHCNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	switch t.State {
+	case "finished":
+		return false, nil
+	case "live":
+		return true, nil
+	}
+	return false, fmt.Errorf("terminal %s state unverified (%q)", id, t.State)
+}
+
 func appClose(id string, owners ...appIdentity) error {
 	owner := appIdentity{}
 	if len(owners) > 0 {

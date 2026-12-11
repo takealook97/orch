@@ -18,7 +18,15 @@ type writerRef struct {
 }
 
 // paneAliveFn is the pane lookup used for writer liveness; tests replace it.
-var paneAliveFn = paneExists
+var paneAliveFn = writerPaneExists
+
+// writerPaneExists is paneExists with the stricter Herdr.app rule cleanup needs.
+func writerPaneExists(id string) (bool, error) {
+	if backend() == "app" {
+		return appWriterLive(id)
+	}
+	return paneExists(id)
+}
 
 // paneLiveness answers "does this pane still exist" once per id for one scan.
 // A failed lookup counts as live: a missed live writer is worse than a needless split.

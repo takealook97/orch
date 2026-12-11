@@ -121,3 +121,45 @@ func TestRemoveWorktreeReprobesExistingCheckout(t *testing.T) {
 		t.Fatalf("checkout removed: %v", statErr)
 	}
 }
+
+// Fails before appWriterLive: hc get with no state counted as absent and the branch was deleted.
+func TestBranchOnlyProbeAppTerminalState(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		notFound   bool
+		wantWriter bool
+	}{
+		{"no state", `{"address":"t1"}`, false, true},
+		{"finished", `{"address":"t1","state":"finished"}`, false, false},
+		{"live", `{"address":"t1","state":"live"}`, false, true},
+		{"not found", "", true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, root, _ := worktreeFixture(t)
+			t.Setenv("ORCH_MUX", "app")
+			r.Backend = "app"
+			w := fixtureWorktree(t, r, root, "w")
+			if out, err := exec.Command("git", "-C", root, "worktree", "remove", "--", w.Worktree).CombinedOutput(); err != nil {
+				t.Fatalf("%v: %s", err, out)
+			}
+			w.Terminal, w.Worktree = "t1", ""
+			e := worktreeEntries(r)[0]
+			oldRun, oldAlive := hcRun, paneAliveFn
+			t.Cleanup(func() { hcRun, paneAliveFn = oldRun, oldAlive })
+			paneAliveFn = writerPaneExists
+			hcRun = func(args ...string) ([]byte, error) {
+				if tc.notFound {
+					return nil, errHCNotFound
+				}
+				return []byte(tc.body), nil
+			}
+			err := removeWorktree(r.ID, e, io.Discard, cleanupWriterCheck([]*Run{r}, true))
+			if got := errors.Is(err, errWorktreeWriter); got != tc.wantWriter {
+				t.Fatalf("err=%v, want writer=%v", err, tc.wantWriter)
+			}
+			if tc.wantWriter != branchPresent(root, w.Branch) {
+				t.Fatalf("branch present=%v, want %v", !tc.wantWriter, tc.wantWriter)
+			}
+		})
+	}
+}
