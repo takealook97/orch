@@ -137,13 +137,18 @@ type scopeOwner struct {
 
 // attributeScopeViolations splits out-of-scope paths of a shared-checkout pane worker into
 // paths owned by another worker or task active in the same checkout at an overlapping time,
-// and the rest. Worktree workers get no attribution.
+// or by a finished task of the same run that ran there after the worker started, and the rest.
+// Worktree workers get only the finished same-run task attribution.
 func attributeScopeViolations(runID string, w *Worker, root string, bad []string, now time.Time) (map[string]string, []string) {
-	if len(bad) == 0 || w.Branch != "" {
+	if len(bad) == 0 {
 		return nil, bad
 	}
 	root = canonicalPath(root)
-	owners := concurrentOwners(runID, w, root, now)
+	var owners []scopeOwner
+	if w.Branch == "" {
+		owners = concurrentOwners(runID, w, root, now)
+	}
+	owners = append(owners, laterTaskOwners(runID, w, root, now)...)
 	attributed := map[string]string{}
 	var rest []string
 	for _, f := range bad {
@@ -276,6 +281,31 @@ func concurrentOwners(runID string, w *Worker, root string, now time.Time) []sco
 			}
 			owners = append(owners, scopeOwner{r.ID + "/" + t.ID, t.Cwd, t.Own})
 		}
+	}
+	return owners
+}
+
+// laterTaskOwners lists finished tasks of the same run, with no branch, in the same repository,
+// that started after the worker started and finished before now.
+func laterTaskOwners(runID string, w *Worker, root string, now time.Time) []scopeOwner {
+	mine := workerSpan(w, now)
+	if !mine.ok {
+		return nil
+	}
+	r, err := loadRun(runID)
+	if err != nil {
+		return nil
+	}
+	var owners []scopeOwner
+	for _, t := range r.Tasks {
+		if t == nil || t.Branch != "" || t.Cwd == "" || len(t.Own) == 0 || t.Finished.IsZero() {
+			continue
+		}
+		ts := taskSpan(t, now)
+		if !ts.ok || ts.start.Before(mine.start) || ts.end.After(now) || canonicalPath(repoRoot(t.Cwd)) != root {
+			continue
+		}
+		owners = append(owners, scopeOwner{r.ID + "/" + t.ID, t.Cwd, t.Own})
 	}
 	return owners
 }

@@ -7,8 +7,10 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 	"time"
 )
@@ -22,6 +24,7 @@ type statsRow struct {
 	Failed          int            `json:"failed"`
 	Statuses        map[string]int `json:"statuses"`
 	FailCauses      map[string]int `json:"fail_causes,omitempty"`
+	StopCauses      map[string]int `json:"stop_causes,omitempty"`
 	TestFailures    *int           `json:"test_failures"`
 	ScopeViolations *int           `json:"scope_violations"`
 	Retries         *int           `json:"retries"`
@@ -72,7 +75,7 @@ func statsCommand(args []string, out io.Writer) int {
 		return 0
 	}
 	tw := tabwriter.NewWriter(out, 0, 2, 2, ' ', 0)
-	fmt.Fprintln(tw, "kind\tkey\tpurpose\tn\tdone\tfailed\tblocked\tpartial\tquota\tother\ttest_failures\tscope_violations\tretries\tfallbacks\tmean_seconds")
+	fmt.Fprintln(tw, "kind\tkey\tpurpose\tn\tdone\tfailed\tblocked\tpartial\tquota\tother\ttest_failures\tscope_violations\tretries\tfallbacks\tmean_seconds\tstop")
 	number := func(n *int) string {
 		if n == nil {
 			return "-"
@@ -91,8 +94,8 @@ func statsCommand(args []string, out io.Writer) int {
 			mean = fmt.Sprintf("%.1f", *r.MeanSeconds)
 		}
 		s := r.Statuses
-		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\n", r.Kind, label(r.Key), label(r.Purpose), r.N, r.Done,
-			s["failed"]+s["timeout"]+s["lost"], s["blocked"], s["partial"], s["quota"]+s["capacity"], s["content-blocked"], number(r.TestFailures), number(r.ScopeViolations), number(r.Retries), number(r.Fallbacks), mean)
+		fmt.Fprintf(tw, "%s\t%s\t%s\t%d\t%d\t%d\t%d\t%d\t%d\t%d\t%s\t%s\t%s\t%s\t%s\t%s\n", r.Kind, label(r.Key), label(r.Purpose), r.N, r.Done,
+			s["failed"]+s["timeout"]+s["lost"], s["blocked"], s["partial"], s["quota"]+s["capacity"], s["content-blocked"], number(r.TestFailures), number(r.ScopeViolations), number(r.Retries), number(r.Fallbacks), mean, stopCausesText(r.StopCauses))
 	}
 	if err = tw.Flush(); err != nil {
 		return 1
@@ -218,6 +221,12 @@ func collectStats(cutoff time.Time) (statsReport, error) {
 				}
 			}
 			add(&r.ScopeViolations, scope)
+			if cause := resultStopCause(w.Result); cause != "" {
+				if r.StopCauses == nil {
+					r.StopCauses = map[string]int{}
+				}
+				r.StopCauses[cause]++
+			}
 			add(&r.Retries, w.CapacityRetries+w.BlockRetries)
 			fallback := 0
 			if w.FallbackOf != "" {
@@ -360,4 +369,44 @@ func headContextShare(chars map[string]int64) string {
 		line += " " + key + "=" + value
 	}
 	return line
+}
+
+var stopCauseLine = regexp.MustCompile(`(?m)^\s*-?\s*stop_cause:(.*)$`)
+
+var stopCauses = map[string]bool{"gate": true, "decision": true, "env": true, "ci": true, "tool": true}
+
+// resultStopCause reads the first stop_cause line of a result file; only the five known values count.
+func resultStopCause(file string) string {
+	if file == "" {
+		return ""
+	}
+	data, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	m := stopCauseLine.FindSubmatch(data)
+	if m == nil {
+		return ""
+	}
+	v := strings.ToLower(strings.TrimSpace(string(m[1])))
+	if !stopCauses[v] {
+		return ""
+	}
+	return v
+}
+
+func stopCausesText(m map[string]int) string {
+	if len(m) == 0 {
+		return "-"
+	}
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, len(keys))
+	for i, k := range keys {
+		parts[i] = fmt.Sprintf("%s:%d", k, m[k])
+	}
+	return strings.Join(parts, ",")
 }

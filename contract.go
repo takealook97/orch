@@ -83,7 +83,27 @@ func warnUnfilledPlan(w *Worker, body string, out io.Writer) {
 	fmt.Fprintf(out, "orch: warning: contract %s has no plan; write the steps (file, function, change, test) so a low-effort key can do the work\n", w.Name)
 }
 
+// stopCauseContract reports whether a contract's result report carries stop_cause and a preflight list.
+func stopCauseContract(name, role string) bool {
+	return role == "integrate" || strings.HasPrefix(name, "deploy")
+}
+
+const contractPreflight = `
+
+## Preflight
+- Dependencies installed
+- Pre-push CI time limit
+- Free disk vs expected writes
+- Commit author condition
+- Explicit push/deploy authority`
+
+const contractStopCause = "\n- stop_cause: gate | decision | env | ci | tool   (required when status is blocked or partial; omit when done)"
+
 func contractTemplate(r *Run, name, role, key string) string {
+	preflight, stopCause := "", ""
+	if stopCauseContract(name, role) {
+		preflight, stopCause = contractPreflight, contractStopCause
+	}
 	return fmt.Sprintf(`# Contract: %[1]s
 - run: %[2]s · stage: %[3]s
 - model: %[4]s   (for the record; orch enforces the actual choice)
@@ -105,7 +125,7 @@ func contractTemplate(r *Run, name, role, key string) string {
 - Interface assumptions: <signatures and schemas shared with other pieces>
 
 ## Plan
-- <ordered steps written like a /plan handover. Implementation: file, function and signature, exact change, edge cases, and the test that proves it. Recon/verify/docs: where to look, what to check or claim, and how each finding is proven. Follow it as written and report any gap under Blockers>
+- <ordered steps written like a /plan handover. Implementation: file, function and signature, exact change, edge cases, and the test that proves it. Recon/verify/docs: where to look, what to check or claim, and how each finding is proven. Follow it as written and report any gap under Blockers>%[7]s
 
 ## Scope
 - Owned files (glob): none
@@ -134,7 +154,7 @@ Write the following format to %[6]s. Add the status line only after the file is 
 
 `+"```markdown"+`
 # Result: %[1]s
-- status: done | blocked | partial
+- status: done | blocked | partial%[8]s
 - model_used: %[4]s · fallback: none
 - summary: <up to three lines>
 ## Deliverables
@@ -151,7 +171,7 @@ Write the following format to %[6]s. Add the status line only after the file is 
 ## Blockers
 - <needed decision, permission, or input>
 `+"```"+`
-`, name, r.ID, role, key, r.dir(), r.resultPath(name))
+`, name, r.ID, role, key, r.dir(), r.resultPath(name), preflight, stopCause)
 }
 
 var statusLine = regexp.MustCompile(`(?m)^\s*-?\s*status:\s*(done|blocked|partial)\s*$`)

@@ -721,7 +721,11 @@ func collectWorkerAs(runFlag, name, actor string) (string, string, error) {
 			fmt.Fprintf(&b, "committed: %s (%s)\n", w.Branch, hash)
 		}
 	} else if w.Branch != "" && st == "failed" {
-		fmt.Fprintf(&b, "worktree left uncommitted: %s (branch %s)\n", w.Worktree, w.Branch)
+		if worktreeDirty(w.Worktree) {
+			fmt.Fprintf(&b, "worktree left uncommitted: %s (branch %s)\n", w.Worktree, w.Branch)
+		} else {
+			fmt.Fprintf(&b, "worktree has no uncommitted changes; branch commits kept unmerged: %s (branch %s)\n", w.Worktree, w.Branch)
+		}
 		if err := withRun(runID, func(r *Run) error { r.worker(name).Committed = false; return nil }); err != nil {
 			return b.String(), st, err
 		}
@@ -1421,4 +1425,10 @@ func collectSummary(body string) string {
 		text = string(rs[:599]) + "…"
 	}
 	return text
+}
+
+// worktreeDirty reports whether git status --porcelain shows changes; an unreadable worktree counts as dirty.
+func worktreeDirty(dir string) bool {
+	out, err := gitOutput(dir, "status", "--porcelain")
+	return err != nil || strings.TrimSpace(out) != ""
 }

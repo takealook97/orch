@@ -600,6 +600,15 @@ func worktreeEntries(r *Run) []worktreeEntry {
 	return out
 }
 
+// finalWorkerStatus lists statuses after which a worker without a pane no longer writes.
+var finalWorkerStatus = map[string]bool{"done": true, "failed": true, "partial": true, "blocked": true, "timeout": true, "lost": true, "closed": true}
+
+// finishedWithoutPane reports a worker whose pane is gone and whose status is final. Merge
+// treats it as no longer writing; worktree removal stays cautious about a retained terminal.
+func finishedWithoutPane(w *Worker) bool {
+	return w != nil && w.Pane == "" && finalWorkerStatus[w.Status]
+}
+
 func worktreeWorkerMayWrite(w *Worker) bool {
 	return (w.Pane != "" || w.Terminal != "") && w.Status != "closed" && w.Status != "lost"
 }
@@ -1092,7 +1101,7 @@ func mergeWorktrees(runID string, names []string, test string, keep, force bool,
 	var selected []worktreeEntry
 	for _, e := range worktreeEntries(r) {
 		if *e.Branch != "" && *e.Committed && (len(names) == 0 || wanted[e.Name]) {
-			if e.Busy {
+			if e.Busy && !finishedWithoutPane(e.Worker) {
 				return fmt.Errorf("%s: writer is still live; collect it before merging", e.Name)
 			}
 			if *e.Base == "" {

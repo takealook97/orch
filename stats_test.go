@@ -338,7 +338,7 @@ func TestStatsStatusBreakdown(t *testing.T) {
 	}
 	lines := strings.Split(out.String(), "\n")
 	header := strings.Fields(lines[0])
-	want := strings.Fields("kind key purpose n done failed blocked partial quota other test_failures scope_violations retries fallbacks mean_seconds")
+	want := strings.Fields("kind key purpose n done failed blocked partial quota other test_failures scope_violations retries fallbacks mean_seconds stop")
 	if strings.Join(header, " ") != strings.Join(want, " ") {
 		t.Fatalf("header=%q", lines[0])
 	}
@@ -389,5 +389,56 @@ func TestStatsGroupsByRoleWhenPurposeEmpty(t *testing.T) {
 	}
 	if len(report.Rows) != 4 {
 		t.Fatal(out.String())
+	}
+}
+
+func TestStatsCountsStopCauses(t *testing.T) {
+	t.Setenv("ORCH_HOME", t.TempDir())
+	dir := runDir("r1")
+	results := filepath.Join(dir, "results")
+	if err := os.MkdirAll(results, 0700); err != nil {
+		t.Fatal(err)
+	}
+	result := func(name, body string) string {
+		p := filepath.Join(results, name+".md")
+		if err := os.WriteFile(p, []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return p
+	}
+	now := time.Now()
+	w := func(name, status, res string) *Worker {
+		return &Worker{Name: name, Key: "claude-high-l", Purpose: "integrate", Role: "integrate", Status: status, Result: res, Started: now}
+	}
+	run := &Run{ID: "r1", Created: now, Workers: []*Worker{
+		w("a", "blocked", result("a", "- status: blocked\n- stop_cause: Gate \n- stop_cause: env\n")),
+		w("b", "partial", result("b", "- status: partial\n- stop_cause: gate\n")),
+		w("c", "blocked", result("c", "- status: blocked\n- stop_cause: env\n")),
+		w("d", "blocked", result("d", "- status: blocked\n- stop_cause: weather\n")),
+		w("e", "done", result("e", "- status: done\n")),
+		w("f", "blocked", filepath.Join(results, "missing.md")),
+	}}
+	b, _ := json.Marshal(run)
+	p := filepath.Join(dir, "run.json")
+	if err := os.WriteFile(p, b, 0600); err != nil {
+		t.Fatal(err)
+	}
+	report, err := collectStats(now.Add(-time.Hour))
+	if err != nil || len(report.Rows) != 1 {
+		t.Fatalf("rows %+v %v", report.Rows, err)
+	}
+	got := report.Rows[0].StopCauses
+	if len(got) != 2 || got["gate"] != 2 || got["env"] != 1 {
+		t.Fatalf("stop causes %v", got)
+	}
+	if s := stopCausesText(got); s != "env:1,gate:2" {
+		t.Fatalf("text %q", s)
+	}
+	if s := stopCausesText(nil); s != "-" {
+		t.Fatalf("empty text %q", s)
+	}
+	after, _ := os.ReadFile(p)
+	if !bytes.Equal(after, b) {
+		t.Fatal("stats rewrote run.json")
 	}
 }
