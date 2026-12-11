@@ -595,6 +595,9 @@ func promptHook(data []byte, stdout io.Writer) int {
 	if text := goalPromptContext(data); text != "" {
 		parts = append(parts, text)
 	}
+	if text := headContextWarning(data); text != "" {
+		parts = append(parts, text)
+	}
 	if len(parts) == 0 {
 		return 0
 	}

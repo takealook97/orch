@@ -126,6 +126,7 @@ func statsCommand(args []string, out io.Writer) int {
 	if err = tw.Flush(); err != nil {
 		return 1
 	}
+	fmt.Fprintf(out, "non_orch_sessions=%d\n%s\n", h.NonOrchSessions, headContextShare(h.ResultChars))
 	return 0
 }
 
@@ -341,4 +342,22 @@ func statsFailCause(w *Worker) string {
 		return FailDowngradedUnrecorded
 	}
 	return ""
+}
+
+// headContextShare prints each tool_result category as a percent of the total,
+// or "-" when the total is zero or unknown.
+func headContextShare(chars map[string]int64) string {
+	var total int64
+	for _, n := range chars {
+		total += n
+	}
+	line := "context share:"
+	for _, key := range []string{"read", "inspect", "orch", "other"} {
+		value := "-"
+		if total > 0 {
+			value = fmt.Sprintf("%.1f%%", float64(chars[key])*100/float64(total))
+		}
+		line += " " + key + "=" + value
+	}
+	return line
 }

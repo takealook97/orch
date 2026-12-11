@@ -13,6 +13,7 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf8"
 )
 
 // HeadSession contains only identifiers, timestamps and counts. Tool arguments
@@ -36,6 +37,64 @@ type HeadSession struct {
 	BashOther         int       `json:"bash_other"`
 	Reads             int       `json:"reads"`
 	Edits             int       `json:"edits"`
+	// Lengths only: last request's inclusive input and tool_result characters
+	// per category. Nil means unknown (older rows or no tool use).
+	LastContext        *int64 `json:"last_context"`
+	ResultCharsRead    *int64 `json:"result_chars_read"`
+	ResultCharsInspect *int64 `json:"result_chars_inspect"`
+	ResultCharsOrch    *int64 `json:"result_chars_orch"`
+	ResultCharsOther   *int64 `json:"result_chars_other"`
+}
+
+// headToolResult is a transient view of a user tool_result block; its content
+// is measured and dropped.
+type headToolResult struct {
+	Type      string          `json:"type"`
+	ToolUseID string          `json:"tool_use_id"`
+	Content   json.RawMessage `json:"content"`
+}
+
+// headResultChars counts runes of a tool_result content: a string, or the
+// concatenated text of text blocks. Images and other blocks count zero.
+func headResultChars(raw json.RawMessage) int64 {
+	if len(raw) == 0 {
+		return 0
+	}
+	var text string
+	if json.Unmarshal(raw, &text) == nil {
+		return int64(utf8.RuneCountInString(text))
+	}
+	var blocks []headContent
+	if json.Unmarshal(raw, &blocks) != nil {
+		return 0
+	}
+	var n int64
+	for _, b := range blocks {
+		if b.Type == "text" {
+			n += int64(utf8.RuneCountInString(b.Text))
+		}
+	}
+	return n
+}
+
+// headResultCategory maps a tool_use to its context-share category.
+func headResultCategory(b headContent) string {
+	switch b.Name {
+	case "Read", "Grep", "Glob":
+		return "read"
+	case "Bash":
+		command, ok := headBashCommand(b.Input)
+		if !ok {
+			return "other"
+		}
+		switch headBashCategory(command) {
+		case "inspect_bash":
+			return "inspect"
+		case "delegations", "waits", "orch_other":
+			return "orch"
+		}
+	}
+	return "other"
 }
 
 // Input stays raw: only a Bash command that is a JSON string is ever decoded.
@@ -135,6 +194,9 @@ func collectHeadSession(session string, r io.Reader) (HeadSession, error) {
 	tools := map[string][]headContent{}
 	toolSeen := map[string]bool{}
 	users := map[string]bool{}
+	toolCategory := map[string]string{}
+	resultChars := map[string]int64{} // tool_use_id -> characters, resolved at the end
+	sawToolUse := false
 	for {
 		line, err := readUsageLine(reader)
 		if err == io.EOF {
@@ -181,6 +243,10 @@ func collectHeadSession(session string, r io.Reader) (HeadSession, error) {
 				if b.Type != "tool_use" {
 					continue
 				}
+				sawToolUse = true
+				if b.ID != "" {
+					toolCategory[b.ID] = headResultCategory(b)
+				}
 				if b.ID != "" {
 					key := rec.Message.ID + "\x00" + b.ID
 					if toolSeen[key] {
@@ -199,6 +265,18 @@ func collectHeadSession(session string, r io.Reader) (HeadSession, error) {
 				continue
 			}
 			users[rec.UUID] = true
+		}
+		var results []headToolResult
+		if json.Unmarshal(rec.Message.Content, &results) == nil {
+			for _, r := range results {
+				if r.Type == "tool_result" {
+					n := headResultChars(r.Content)
+					if resultChars[r.ToolUseID] > math.MaxInt64-n {
+						return h, fmt.Errorf("head result size overflow")
+					}
+					resultChars[r.ToolUseID] += n
+				}
+			}
 		}
 		var text string
 		if json.Unmarshal(rec.Message.Content, &text) != nil {
@@ -236,7 +314,16 @@ func collectHeadSession(session string, r io.Reader) (HeadSession, error) {
 		**dst += *n
 		return nil
 	}
+	var lastTS time.Time
+	lastID := ""
 	for id, rec := range final {
+		if rec.Message.Usage != nil && (lastID == "" || rec.Timestamp.After(lastTS) || rec.Timestamp.Equal(lastTS) && id > lastID) {
+			if in, _, err := normalizeProviderTokens(rec.Message.Usage, true); err == nil && in != nil {
+				v := *in
+				h.LastContext = &v
+				lastTS, lastID = rec.Timestamp, id
+			}
+		}
 		h.Requests++
 		if rec.Message.Model != "" {
 			models[rec.Message.Model]++
@@ -283,6 +370,20 @@ func collectHeadSession(session string, r io.Reader) (HeadSession, error) {
 			}
 		}
 	}
+	if sawToolUse || len(resultChars) > 0 {
+		sums := map[string]*int64{"read": new(int64), "inspect": new(int64), "orch": new(int64), "other": new(int64)}
+		for id, n := range resultChars {
+			category, ok := toolCategory[id]
+			if !ok || id == "" {
+				category = "other"
+			}
+			dst := sums[category]
+			if err := add(&dst, &n); err != nil {
+				return h, err
+			}
+		}
+		h.ResultCharsRead, h.ResultCharsInspect, h.ResultCharsOrch, h.ResultCharsOther = sums["read"], sums["inspect"], sums["orch"], sums["other"]
+	}
 	for model, count := range models {
 		if h.Model == "" || count > models[h.Model] || count == models[h.Model] && model < h.Model {
 			h.Model = model // Stable lexical tie break, independent of map iteration.
@@ -307,7 +408,7 @@ func (h HeadSession) validate() error {
 			return fmt.Errorf("negative head summary count")
 		}
 	}
-	for _, n := range []*int64{h.MaxContext, h.InputSum, h.OutputSum} {
+	for _, n := range []*int64{h.MaxContext, h.InputSum, h.OutputSum, h.LastContext, h.ResultCharsRead, h.ResultCharsInspect, h.ResultCharsOrch, h.ResultCharsOther} {
 		if n != nil && *n < 0 {
 			return fmt.Errorf("negative head summary usage")
 		}
@@ -546,6 +647,24 @@ type headStats struct {
 	InspectBash           int      `json:"inspect_bash"`
 	RequestsPerDelegation *float64 `json:"requests_per_delegation"`
 	Skipped               int      `json:"skipped"`
+	// Sessions without any orch call are left out of every field above.
+	NonOrchSessions   int              `json:"non_orch_sessions"`
+	ResultChars       map[string]int64 `json:"result_chars,omitempty"`
+	MedianLastContext *float64         `json:"median_last_context"`
+}
+
+// headMedian sorts values in place and returns the median, or nil when empty.
+func headMedian(values []int64) *float64 {
+	if len(values) == 0 {
+		return nil
+	}
+	sort.Slice(values, func(i, j int) bool { return values[i] < values[j] })
+	mid := len(values) / 2
+	median := float64(values[mid])
+	if len(values)%2 == 0 {
+		median = float64(values[mid-1])/2 + float64(values[mid])/2
+	}
+	return &median
 }
 
 // collectHeadStats returns only fixed-string errors so callers can print them.
@@ -568,13 +687,31 @@ func collectHeadStats(cutoff time.Time) (headStats, error) {
 	if err != nil {
 		return stats, err
 	}
-	var contexts []int64
+	var contexts, lastContexts []int64
 	var delegRequests, delegations int
 	for _, h := range rows {
 		if h.LastTS.IsZero() || h.LastTS.Before(cutoff) {
 			continue
 		}
+		if h.Delegations+h.Waits+h.OrchOther == 0 {
+			stats.NonOrchSessions++
+			continue
+		}
 		stats.Sessions++
+		if h.LastContext != nil {
+			lastContexts = append(lastContexts, *h.LastContext)
+		}
+		for key, n := range map[string]*int64{"read": h.ResultCharsRead, "inspect": h.ResultCharsInspect, "orch": h.ResultCharsOrch, "other": h.ResultCharsOther} {
+			if n == nil {
+				continue
+			}
+			if stats.ResultChars == nil {
+				stats.ResultChars = map[string]int64{}
+			}
+			if stats.ResultChars[key] <= math.MaxInt64-*n {
+				stats.ResultChars[key] += *n
+			}
+		}
 		stats.Requests += h.Requests
 		stats.Delegations += h.Delegations
 		stats.InspectBash += h.InspectBash
@@ -586,17 +723,11 @@ func collectHeadStats(cutoff time.Time) (headStats, error) {
 			delegations += h.Delegations
 		}
 	}
-	if len(contexts) > 0 {
-		sort.Slice(contexts, func(i, j int) bool { return contexts[i] < contexts[j] })
+	if stats.MedianMaxContext = headMedian(contexts); len(contexts) > 0 {
 		max := contexts[len(contexts)-1]
 		stats.MaxContext = &max
-		mid := len(contexts) / 2
-		median := float64(contexts[mid])
-		if len(contexts)%2 == 0 {
-			median = float64(contexts[mid-1])/2 + float64(contexts[mid])/2
-		}
-		stats.MedianMaxContext = &median
 	}
+	stats.MedianLastContext = headMedian(lastContexts)
 	if delegations > 0 {
 		ratio := float64(delegRequests) / float64(delegations)
 		stats.RequestsPerDelegation = &ratio
