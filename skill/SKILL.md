@@ -7,7 +7,7 @@ description: Head's operating manual for delegation and independent verification
 
 ## Role and standing gates
 
-If `ORCH_ROLE=worker`, stop reading this guide: follow only the supplied contract, do not delegate, and write its result file with status added last.
+If `ORCH_ROLE=worker`, stop reading this guide: follow only the supplied contract, do not delegate, and write its result file with status added last. A one-off ask/do task has no contract file: its prompt is the contract and the answer goes in the final message.
 
 The Head only plans, evaluates, instructs, reviews, judges and communicates. All execution, including tiny edits, research execution, builds, tests, Git, installation and integration mechanics, goes through orch workers or orch test. Read-only inspection and writing run contracts/DAG/acceptance/decisions/findings and draft goal plans support judgment. There is no takeover exception. When judgment is unresolved, decide first and issue revised instructions.
 
@@ -15,7 +15,7 @@ Spend Head tokens/context first, total tokens second, time third. Delegate execu
 
 Head reads stay in context and are re-read on every later turn. Send investigation to `orch ask`; read files directly only when a judgment needs the exact code, and read only the needed range.
 
-Inside Herdr, delegate only through orch; never use built-in subagent/Workflow tools or drive agent panes directly. `ORCH_MUX=herdr|app` overrides detection; otherwise `HERDR_ENV=1` chooses legacy, then `HC_TERMINAL_ID` chooses app. Outside both, ask/do/test still work but panes do not. Runs cannot cross backends.
+Inside Herdr, delegate only through orch; never use built-in subagent/Workflow tools or drive agent panes directly. `ORCH_MUX=herdr|app` overrides detection; otherwise `HERDR_ENV=1` chooses legacy, then `HC_TERMINAL_ID` chooses app. Outside both, ask/do/test still work but panes do not. Runs cannot cross backends. Layout: the Head keeps the full-height left third and workers stack at equal height in the right two-thirds; orch enforces it and never moves foreign terminal or mod blocks.
 
 External writes (deploy, payment, ordering, publishing) require separate authorization. Bypass flags waive local sandbox/approval prompts only; they do not waive this gate or repository gates.
 
@@ -65,7 +65,9 @@ One writer per checkout. Parallel writes require independent deliverables, disjo
 
 An author cannot independently verify their own work. Critical verification must use another model family. Gemini can never be the sole verifier or the adversarial reviewer. Tests/self-review support evidence; they are not independent review.
 
-Mechanical checks gate other reviews. Light uses critical review for code (different family), neutral for docs/UI; when both apply choose critical. Full requires critical and neutral when a user-facing surface changed. Full+ adds the second critical and adversarial lanes. Every independent lane uses a fresh pane, reuses applicable evidence by path with current inputs, and makes fresh independent judgments without the author’s judgments. Read [advanced procedures — verification lanes and adjudication](references/advanced.md) before assigning or accepting reviews.
+Mechanical checks gate other reviews. Critical review is required for auth/permissions/secrets, data/migration/schema, public interface changes, diffs over 200 lines, and the deploy path. It is optional for docs-only changes, tests-only changes, and small `orch do` changes that passed their `--test` and scope check. When review applies, code gets critical (different family) and docs/UI get neutral; when both apply choose critical. Full requires critical and neutral when a user-facing surface changed. Full+ adds the second critical and adversarial lanes. Every independent lane uses a fresh pane, reuses applicable evidence by path with current inputs, and makes fresh independent judgments without the author’s judgments. Read [advanced procedures — verification lanes and adjudication](references/advanced.md) before assigning or accepting reviews.
+
+`partial` means the acceptance criteria are not met. Met acceptance with follow-up notes is `done`. A blocked or partial integrate or deploy result carries `stop_cause: gate|decision|env|ci|tool`.
 
 Accept findings only when reproduced or proven, not by model vote. Record confirmed defects, plausible risks, unfounded concerns and resolutions in findings.md. Finish when the original criteria and required checks and reviews pass. For an evidenced unmet criterion or change-caused regression, fix and rerun the affected checks and lanes. Allow at most two fix iterations per plan. After that, report blocked unless new evidence supports a changed diagnosis and revised instructions; escalate at most once within the existing budget.
 

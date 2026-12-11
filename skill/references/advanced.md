@@ -153,7 +153,7 @@ Pass `--serves N[,M]` on every spawn and do. Work without an existing criterion 
 
 Run `orch goal check` in the project working directory. Each criterion command runs through `sh -c` with a ten-minute timeout. Exit codes: **0** goal met; **1** a check failed; **2** no active goal or bad file; **3** goal stopped because the hours or worker budget was reached; **4** criteria tampered. At exit 3 stop starting work, report results and backlog, and ask the user whether to extend. Only after the user agrees, run `orch goal extend --hours N --max-workers N --reason "user: <approval>"`; limits are increased and the reason is logged. `orch goal end` ends the goal and prints its backlog.
 
-Claude and Codex Head hooks restrict Claude Edit, Write, MultiEdit, and NotebookEdit and Codex `apply_patch` edits (including shell heredoc patches) to frozen Scope globs, always permitting `~/.orch`, `~/.claude`, `/tmp`, and `/private/tmp`. Other Bash writes are not checked. These guards are speed bumps, not a security boundary; the Head still owns scope and user approval.
+Claude and Codex Head hooks restrict Claude Edit, Write, MultiEdit, and NotebookEdit and Codex `apply_patch` edits (including shell heredoc patches) to frozen Scope globs, always permitting `~/.orch`, `~/.claude`, `/tmp`, and `/private/tmp`. Other Bash writes are not checked. These guards are speed bumps, not a security boundary; the Head still owns scope and user approval. `ORCH_HEAD_DIRECT_MAX_LINES` is an experiment switch for small single-file edits; it is off by default, and the rule that the Head executes nothing stands until measurement decides.
 
 ## 2. Flow
 
@@ -208,6 +208,9 @@ Each run has `knowledge.md` for verified reusable facts with sources. Workers ma
 - Write down `Allowed evidence sources`. Unrelated Slack or external-connector searches are forbidden.
 - Forbidden under Permissions: deploy, external writes, git push, out-of-scope edits, re-delegation.
 - If a worker needs a new decision, it goes under "Blockers". The Head folds it into decisions.md and updates any affected contracts.
+- **Integrate and deploy preflight.** Before spawning an integrate or `deploy*` contract, the Head checks these and writes the answers into the contract: dependencies installed; the pre-push CI time limit; free disk against expected writes; the commit author condition; explicit push/deploy authority from the user.
+- **`stop_cause`.** A result of role `integrate` (or a contract named `deploy*`) with status blocked or partial adds `- stop_cause: gate|decision|env|ci|tool` (gate = a standing gate or approval, decision = a missing Head decision, env = environment, ci = CI or hooks, tool = a tool fault). `orch stats` reads it read-only; a missing line is not counted.
+- `partial` means acceptance is not met. Met acceptance with follow-up notes is `done`.
 - Keep the result's `summary:` line within three lines, and for verification lanes ask for findings sorted by severity with only the top items (for example 10) and their repro evidence in the summary; the rest goes below.
 
 ## 4. Model placement (by purpose, chosen per contract)
