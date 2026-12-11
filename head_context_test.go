@@ -1,6 +1,8 @@
 package main
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -47,7 +49,61 @@ func TestHeadContextWarning(t *testing.T) {
 	}
 	t.Setenv("ORCH_ROLE", "")
 	t.Setenv("ORCH_HEAD_CONTEXT_WARN", "1000")
-	if got := headContextWarning([]byte(`{"session_id":"s-small"}`)); !strings.Contains(got, "1k tokens (warn at 1k)") {
+	if got := headContextWarning([]byte(`{"session_id":"s-small"}`)); got != "" {
+		t.Fatalf("equal to threshold must not warn: %q", got)
+	}
+	t.Setenv("ORCH_HEAD_CONTEXT_WARN", "999")
+	if got := headContextWarning([]byte(`{"session_id":"s-small"}`)); !strings.Contains(got, "1k tokens (warn at 0k)") {
 		t.Fatalf("small after cases: %q", got)
+	}
+}
+
+func warnTestSetup(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("ORCH_HOME", home)
+	t.Setenv("ORCH_ROLE", "")
+	t.Setenv("ORCH_HEAD_CONTEXT_WARN", "")
+	now := time.Now().UTC()
+	big := int64(260000)
+	writeHeadRows(t, HeadSession{Version: 1, Session: "s-big", FirstTS: now, LastTS: now, LastContext: &big})
+	return home
+}
+
+func TestHeadContextWarningSymlinkDir(t *testing.T) {
+	home := warnTestSetup(t)
+	outside := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(home, "cache"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(home, "cache", "context-warn")); err != nil {
+		t.Fatal(err)
+	}
+	if got := headContextWarning([]byte(`{"session_id":"s-big"}`)); got != "" {
+		t.Fatalf("symlinked dir: %q", got)
+	}
+	if entries, _ := os.ReadDir(outside); len(entries) != 0 {
+		t.Fatalf("wrote outside: %v", entries)
+	}
+}
+
+func TestHeadContextWarningHardLinkedMarker(t *testing.T) {
+	home := warnTestSetup(t)
+	dir := filepath.Join(home, "cache", "context-warn")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(other, []byte("precious"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(other, filepath.Join(dir, "s-big")); err != nil {
+		t.Fatal(err)
+	}
+	if got := headContextWarning([]byte(`{"session_id":"s-big"}`)); got != "" {
+		t.Fatalf("hard link: %q", got)
+	}
+	if b, _ := os.ReadFile(other); string(b) != "precious" {
+		t.Fatalf("other link changed: %q", b)
 	}
 }

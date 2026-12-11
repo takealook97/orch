@@ -108,3 +108,37 @@ func TestHeadStatsSeparatesNonOrch(t *testing.T) {
 		t.Fatalf("empty share: %s", got)
 	}
 }
+
+func TestCollectHeadSessionLastContextUnknownWhenFinalHasNoInput(t *testing.T) {
+	outputOnly := usageJSON(map[string]any{"type": "assistant", "sessionId": "session-1", "timestamp": "2026-11-10T02:00:00Z", "message": map[string]any{
+		"id": "b", "model": "model-a", "stop_reason": "end_turn", "content": []any{},
+		"usage": map[string]any{"output_tokens": 4}}})
+	data := headFixture("a", "model-a", "end_turn", "2026-11-10T01:00:00Z") + outputOnly
+	h, err := collectHeadSession("session-1", strings.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.LastContext != nil {
+		t.Fatalf("last_context should be unknown: %d", *h.LastContext)
+	}
+	if h.MaxContext == nil {
+		t.Fatal("max_context should still come from the earlier request")
+	}
+}
+
+func TestCollectHeadSessionMetaToolResultsCounted(t *testing.T) {
+	read := headTool("Read", "")
+	meta := usageJSON(map[string]any{"type": "user", "uuid": "m1", "isMeta": true, "sessionId": "session-1", "timestamp": "2026-11-10T01:30:00Z",
+		"message": map[string]any{"content": []any{headResult(read["id"].(string), "abc"), map[string]any{"type": "text", "text": "hello"}}}})
+	data := headFixture("a", "model-a", "tool_use", "2026-11-10T01:00:00Z", read) + meta
+	h, err := collectHeadSession("session-1", strings.NewReader(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if h.ResultCharsRead == nil || *h.ResultCharsRead != 3 {
+		t.Fatalf("meta tool result not counted: %+v", h.ResultCharsRead)
+	}
+	if h.HumanTurns != 0 {
+		t.Fatalf("meta row counted as human: %d", h.HumanTurns)
+	}
+}

@@ -257,7 +257,7 @@ func collectHeadSession(session string, r io.Reader) (HeadSession, error) {
 				tools[rec.Message.ID] = append(tools[rec.Message.ID], b)
 			}
 		}
-		if rec.Type != "user" || rec.Meta {
+		if rec.Type != "user" {
 			continue
 		}
 		if rec.UUID != "" {
@@ -277,6 +277,9 @@ func collectHeadSession(session string, r io.Reader) (HeadSession, error) {
 					resultChars[r.ToolUseID] += n
 				}
 			}
+		}
+		if rec.Meta {
+			continue // Meta rows still carry tool results above, but are not human turns.
 		}
 		var text string
 		if json.Unmarshal(rec.Message.Content, &text) != nil {
@@ -317,11 +320,14 @@ func collectHeadSession(session string, r io.Reader) (HeadSession, error) {
 	var lastTS time.Time
 	lastID := ""
 	for id, rec := range final {
-		if rec.Message.Usage != nil && (lastID == "" || rec.Timestamp.After(lastTS) || rec.Timestamp.Equal(lastTS) && id > lastID) {
-			if in, _, err := normalizeProviderTokens(rec.Message.Usage, true); err == nil && in != nil {
-				v := *in
-				h.LastContext = &v
-				lastTS, lastID = rec.Timestamp, id
+		if lastID == "" || rec.Timestamp.After(lastTS) || rec.Timestamp.Equal(lastTS) && id > lastID {
+			lastTS, lastID = rec.Timestamp, id
+			h.LastContext = nil // Unknown unless the final request reports inclusive input.
+			if rec.Message.Usage != nil {
+				if in, _, err := normalizeProviderTokens(rec.Message.Usage, true); err == nil && in != nil {
+					v := *in
+					h.LastContext = &v
+				}
 			}
 		}
 		h.Requests++
