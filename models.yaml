@@ -6,7 +6,7 @@ models:
   astra: gpt-6.2-astra
   haiku: haiku-5.5-medium
   sonnet: sonnet-5.5-medium
-  opus: opus-5.5-medium
+  opus: opus-5.6-medium
   fable: fable-5.2-medium
   gemini-flash: gemini-3.8-flash-medium
 keys:

@@ -12,6 +12,8 @@ Head only plans/evaluates/instructs/reviews/judges/communicates. All execution g
 
 2026-11-19: claude-high-m reverted from fable-5.2-medium to opus-5.5-medium at the owner's request.
 
+2026-12-22: Opus upgraded from opus-5.5 to opus-5.6 at the owner's request; claude-high-l and claude-high-m follow.
+
 | # | Decision | Rationale |
 |---|---|---|
 | D1 | Opus uses `--effort medium` (or low); Sonnet uses `--effort medium` | Design-doc recommendation; Opus effort: medium or low only, never high |

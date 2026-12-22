@@ -92,8 +92,8 @@ func TestCLIAdapterEffortVariantsDefaultArgv(t *testing.T) {
 	}{
 		{"codex-top-m", []string{"--model", embeddedManifest.Models["astra"], "-c", `model_reasoning_effort="medium"`}},
 		{"claude-low-m", []string{"--model", "claude-haiku-5-5", "--effort", "medium"}},
-		{"claude-high-l", []string{"--model", "claude-opus-5-5", "--effort", "low"}},
-		{"claude-high-m", []string{"--model", "claude-opus-5-5", "--effort", "medium"}},
+		{"claude-high-l", []string{"--model", "claude-opus-5-6", "--effort", "low"}},
+		{"claude-high-m", []string{"--model", "claude-opus-5-6", "--effort", "medium"}},
 		{"claude-top-m", []string{"--model", "claude-fable-5-2", "--effort", "medium"}},
 		{"codex-top-h", []string{"--model", embeddedManifest.Models["astra"], "-c", `model_reasoning_effort="high"`}},
 		{"claude-low-h", []string{"--model", "claude-haiku-5-5", "--effort", "high"}},

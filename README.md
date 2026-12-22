@@ -116,8 +116,8 @@ Normal and review results and compact ask/do replies report the local container 
 | `claude-low-h` | claude | anthropic | Haiku | `haiku-5.5-high` | high | `CLAUDE_LOW_H` |
 | `claude-low-m` | claude | anthropic | Haiku | `haiku-5.5-medium` | medium | `CLAUDE_LOW_M` |
 | `claude-medium-m` | claude | anthropic | Sonnet | `sonnet-5.5-medium` | medium | `CLAUDE_MEDIUM_M` |
-| `claude-high-l` | claude | anthropic | Opus | `opus-5.5-low` | low | `CLAUDE_HIGH_L` |
-| `claude-high-m` | claude | anthropic | Opus | `opus-5.5-medium` | medium | `CLAUDE_HIGH_M` |
+| `claude-high-l` | claude | anthropic | Opus | `opus-5.6-low` | low | `CLAUDE_HIGH_L` |
+| `claude-high-m` | claude | anthropic | Opus | `opus-5.6-medium` | medium | `CLAUDE_HIGH_M` |
 | `claude-top-h` | claude | anthropic | Fable | `fable-5.2-high` | high | `CLAUDE_TOP_H` |
 | `claude-top-m` | claude | anthropic | Fable | `fable-5.2-medium` | medium | `CLAUDE_TOP_M` |
 | `gemini-medium-m` | agy | google | Gemini | `gemini-3.8-flash-medium` | — | `GEMINI_MEDIUM_M` |

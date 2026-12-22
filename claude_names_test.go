@@ -8,6 +8,7 @@ import (
 func TestClaudeModelArgs(t *testing.T) {
 	for _, c := range []struct{ in, id, effort string }{
 		{"opus-5.5-medium", "claude-opus-5-5", "medium"},
+		{"opus-5.6-medium", "claude-opus-5-6", "medium"},
 		{"sonnet-5.5-high", "claude-sonnet-5-5", "high"},
 		{"opus-5", "claude-opus-5", ""},
 		{"fable-5.1-max", "claude-fable-5-1", "max"},

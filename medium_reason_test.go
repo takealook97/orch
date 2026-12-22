@@ -457,8 +457,8 @@ func TestCatalogLabelsPreserveBaselineArgs(t *testing.T) {
 		"claude-low-h":    "--model claude-haiku-5-5 --effort high",
 		"claude-low-m":    "--model claude-haiku-5-5 --effort medium",
 		"claude-medium-m": "--model claude-sonnet-5-5 --effort medium",
-		"claude-high-l":   "--model claude-opus-5-5 --effort low",
-		"claude-high-m":   "--model claude-opus-5-5 --effort medium",
+		"claude-high-l":   "--model claude-opus-5-6 --effort low",
+		"claude-high-m":   "--model claude-opus-5-6 --effort medium",
 		"claude-top-h":    "--model claude-fable-5-2 --effort high",
 		"claude-top-m":    "--model claude-fable-5-2 --effort medium",
 		"gemini-medium-m": "--model gemini-3.8-flash-medium",
@@ -485,7 +485,7 @@ func TestCatalogLabelsPreserveBaselineArgs(t *testing.T) {
 	for _, m := range catalog {
 		check(m)
 	}
-	t.Setenv("CLAUDE_HIGH_M", "opus-5.5-medium")
+	t.Setenv("CLAUDE_HIGH_M", "opus-5.6-medium")
 	m, err := modelByKey("claude-high-m")
 	if err != nil {
 		t.Fatal(err)
