@@ -456,7 +456,7 @@ func TestCatalogLabelsPreserveBaselineArgs(t *testing.T) {
 		"codex-top-m":     `--model gpt-6.2-astra -c model_reasoning_effort="medium"`,
 		"claude-low-h":    "--model claude-haiku-5-5 --effort high",
 		"claude-low-m":    "--model claude-haiku-5-5 --effort medium",
-		"claude-medium-m": "--model claude-sonnet-5-5 --effort medium",
+		"claude-medium-m": "--model claude-sonnet-5-6 --effort medium",
 		"claude-high-l":   "--model claude-opus-5-6 --effort low",
 		"claude-high-m":   "--model claude-opus-5-6 --effort medium",
 		"claude-top-h":    "--model claude-fable-5-2 --effort high",

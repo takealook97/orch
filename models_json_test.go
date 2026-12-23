@@ -32,7 +32,7 @@ func TestModelsJSON(t *testing.T) {
 		if entry["key"] == "claude-high-m" && (entry["model"] != "opus" || entry["effort"] != "medium" || entry["display"] != "opus") {
 			t.Fatalf("override: %#v", entry)
 		}
-		if entry["key"] == "claude-medium-m" && (entry["model"] != "claude-sonnet-5-5" || entry["effort"] != "medium" || entry["display"] != "sonnet-5.5-medium") {
+		if entry["key"] == "claude-medium-m" && (entry["model"] != "claude-sonnet-5-6" || entry["effort"] != "medium" || entry["display"] != "sonnet-5.6-medium") {
 			t.Fatalf("claude: %#v", entry)
 		}
 		if entry["key"] == "claude-high-l" && (entry["model"] != "claude-opus-5-6" || entry["effort"] != "low" || entry["display"] != "opus-5.6-low") {

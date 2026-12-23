@@ -95,7 +95,7 @@ func TestLaunchArgs(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 	m, _ = modelByKey("claude-medium-m")
-	if got := joinArgs(t, m, false); got != "--dangerously-skip-permissions --model claude-sonnet-5-5 --effort medium" {
+	if got := joinArgs(t, m, false); got != "--dangerously-skip-permissions --model claude-sonnet-5-6 --effort medium" {
 		t.Fatalf("got %q", got)
 	}
 	t.Setenv("CLAUDE_HIGH_M", "opus-5.5-high")

@@ -10,6 +10,7 @@ func TestClaudeModelArgs(t *testing.T) {
 		{"opus-5.5-medium", "claude-opus-5-5", "medium"},
 		{"opus-5.6-medium", "claude-opus-5-6", "medium"},
 		{"sonnet-5.5-high", "claude-sonnet-5-5", "high"},
+		{"sonnet-5.6-medium", "claude-sonnet-5-6", "medium"},
 		{"opus-5", "claude-opus-5", ""},
 		{"fable-5.1-max", "claude-fable-5-1", "max"},
 		{"claude-opus-5-5", "claude-opus-5-5", ""},
@@ -30,7 +31,7 @@ func TestClaudeTaskArgv(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := strings.Join(a, " "); !strings.HasPrefix(got, "-p --model claude-sonnet-5-5 --effort medium --permission-mode") {
+	if got := strings.Join(a, " "); !strings.HasPrefix(got, "-p --model claude-sonnet-5-6 --effort medium --permission-mode") {
 		t.Fatalf("got %q", got)
 	}
 }
